@@ -166,9 +166,11 @@ async function pollUpdate() {
     const {text, running} = await call('/api/health/update/log');
     const box = $('update-log');
     if (!text && !running) return;
+    // Follow the newest line only if the reader is already at the bottom, so scrolling back is not yanked away.
+    const atBottom = box.hidden || box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     box.hidden = false;
     box.textContent = (text || '') + (running ? '\n…working' : '');
-    box.scrollTop = box.scrollHeight;
+    if (atBottom) box.scrollTop = box.scrollHeight;
   } catch {}
 }
 loadUpdateButtons(); pollUpdate();
