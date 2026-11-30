@@ -144,3 +144,32 @@ async function loadGate() { try { renderGate(await call('/api/gate')); } catch {
 loadActions(); refresh(); loadGate();
 setInterval(() => { if (!document.hidden) refresh(); }, 5000);
 setInterval(() => { if (!document.hidden) loadGate(); }, 30000);
+// System update: three steps, each started here; the log is polled while the page is open.
+const UPDATE_STEPS = [
+  {id: 'unlock', label: 'Unlock (reboots)', confirm: 'Unlock the system? The Pi reboots, and the portal drops for about a minute.'},
+  {id: 'update', label: 'Update', confirm: ''},
+  {id: 'lock', label: 'Lock (reboots)', confirm: 'Lock the system again? The Pi reboots, and the portal drops for about a minute.'},
+];
+function loadUpdateButtons() {
+  $('update-actions').replaceChildren(...UPDATE_STEPS.map(step => {
+    const button = el('button', step.confirm ? 'danger' : '', step.label); button.type = 'button';
+    button.onclick = async () => {
+      if (step.confirm && !confirm(step.confirm)) return;
+      try { await call('/api/health/update', {step: step.id}); pollUpdate(); }
+      catch (error) { $('error').hidden = false; $('error').textContent = error.message; }
+    };
+    return button;
+  }));
+}
+async function pollUpdate() {
+  try {
+    const {text, running} = await call('/api/health/update/log');
+    const box = $('update-log');
+    if (!text && !running) return;
+    box.hidden = false;
+    box.textContent = (text || '') + (running ? '\n…working' : '');
+    box.scrollTop = box.scrollHeight;
+  } catch {}
+}
+loadUpdateButtons(); pollUpdate();
+setInterval(() => { if (!document.hidden) pollUpdate(); }, 2000);

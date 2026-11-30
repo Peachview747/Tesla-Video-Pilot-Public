@@ -181,6 +181,15 @@ export function createVideoPilotServer({ library, webRoot, decoderPath, port = 5
         const result = await control("/actions").catch(() => ({ body: { actions: [] } }));
         return send(res, 200, { actions: [{ id: "retry-failed", label: "Retry failed downloads" }, ...(result.body.actions || [])] });
       }
+      if (url.pathname === "/api/health/update" && req.method === "POST") {
+        const body = await bodyJSON(req, 1024);
+        const result = await control("/update", { step: String(body.step || "") });
+        return send(res, result.status, result.body);
+      }
+      if (url.pathname === "/api/health/update/log" && req.method === "GET") {
+        const result = await control("/update/log");
+        return send(res, result.status, result.body);
+      }
       if (url.pathname === "/api/health/action" && req.method === "POST") {
         const body = await bodyJSON(req, 1024);
         if (body.id === "retry-failed") {
