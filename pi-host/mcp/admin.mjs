@@ -20,9 +20,15 @@ if (cmd === 'set-passphrase') {
 } else if (cmd === 'revoke-all') {
   write(oauthFile, { clients: {}, tokens: {} });
   console.log('All Claude connections and tokens deleted.');
+} else if (cmd === 'set-timeout') {
+  const m = Number(process.argv[3]);
+  if (!(m >= 1 && m <= 60)) { console.error('Use 1 to 60 minutes.'); process.exit(1); }
+  write(cfgFile, { ...read(cfgFile, {}), jobTimeoutMin: m });
+  console.log(`Tasks may now run up to ${m} minutes (from the next task on).`);
 } else if (cmd === 'summary') {
   const c = read(cfgFile, {}); const o = read(oauthFile, { clients: {}, tokens: {} });
   const t = Date.now() / 1000; const live = Object.values(o.tokens || {}).filter((x) => x.exp > t);
+  console.log(`Task time limit: ${c.jobTimeoutMin || 20} minutes`);
   console.log(`Owner passphrase: ${c.passphrase ? `set ${c.passphraseSetAt || ''}` : 'NOT SET'}`);
   console.log(`Sign-in: ${c.locked ? `LOCKED since ${c.lockedAt}` : `open (${c.failures || 0} wrong tries)`}`);
   console.log(`Connected apps: ${new Set(live.filter((x) => x.type === 'refresh').map((x) => x.client)).size}, live access tokens: ${live.filter((x) => x.type === 'access').length}`);

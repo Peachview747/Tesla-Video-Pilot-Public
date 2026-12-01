@@ -9,10 +9,17 @@
 #   sudo pi-mcp test-claude-token check the saved token still works
 #   sudo pi-mcp unlock           reopen sign-in after too many wrong passphrases
 #   sudo pi-mcp logs [n]         last n requests (default 30)
+#   sudo pi-mcp approvals        what tasks are waiting for your approval
+#   sudo pi-mcp approve N        approve request #N (only that exact action, once, within 15 minutes)
+#   sudo pi-mcp deny N           deny request #N
+#   sudo pi-mcp set-approval-code  the code the portal's Approvals page asks for
+#   sudo pi-mcp unlock-approvals reopen portal approvals after too many wrong codes
+#   sudo pi-mcp set-timeout M    longest a task may run, in minutes (1-60, default 20)
 set -euo pipefail
 [[ $EUID == 0 ]] || exec sudo "$0" "$@"
 ROOT=/opt/pi-mcp; STATE=$ROOT/state
 as_mcp() { runuser -u pi-mcp -- env PI_MCP_STATE=$STATE /usr/bin/node $ROOT/app/admin.mjs "$@"; }
+broker() { /usr/bin/node $ROOT/app/adminsock.mjs "$@"; }
 # check_token <file>: one tiny real request as peachview using only that token (it never appears on a command line).
 check_token() {
   local out
@@ -23,12 +30,12 @@ check_token() {
 case "${1:-status}" in
   off)
     touch $STATE/OFF; chown pi-mcp:pi-mcp $STATE/OFF
-    systemctl stop pi-mcp.service
+    systemctl stop pi-mcp.service pi-mcp-broker.service
     as_mcp revoke-all
     echo "Pi Control is OFF and every Claude connection is cut. It stays off after reboots. Turn on again: sudo pi-mcp on" ;;
   on)
     rm -f $STATE/OFF
-    systemctl start pi-mcp.service
+    systemctl start pi-mcp-broker.service pi-mcp.service
     sleep 1; systemctl is-active pi-mcp.service
     echo "Pi Control is on. If you used 'off', reconnect it in the Claude app (Settings > Connectors)." ;;
   revoke)
@@ -65,15 +72,36 @@ case "${1:-status}" in
   test-claude-token)
     [[ -s $ROOT/secrets/claude-token ]] || { echo 'No token saved. Run: sudo pi-mcp set-claude-token'; exit 1; }
     if check_token $ROOT/secrets/claude-token; then echo 'The saved Claude Code job token works.'; else echo 'The saved token was REJECTED. Run "claude setup-token", then: sudo pi-mcp set-claude-token'; exit 1; fi ;;
+  approvals) broker list ;;
+  approve|deny)
+    [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "Usage: sudo pi-mcp $1 <number>"; exit 2; }
+    if [[ $1 == approve ]]; then
+      # Show exactly what is being approved, then approve only that.
+      info=$(broker list | awk -v id="#$2" '$1==id{p=1;print;next} /^#[0-9]+ /{p=0} /^Recent:/{p=0} p')
+      [[ -n $info ]] || { echo "Approval #$2 is not waiting."; exit 1; }
+      echo "$info"; n=$(grep -c '^  Risk:' <<<"$info")
+      echo; broker decide "$2" approve "$n"
+    else broker decide "$2" deny; fi ;;
+  set-approval-code)
+    read -rsp 'New approval code (6-12 digits): ' a; echo
+    read -rsp 'Same again: ' b; echo
+    [[ "$a" == "$b" ]] || { echo 'They do not match. Nothing changed.'; exit 1; }
+    broker set-code "$a"; unset a b ;;
+  unlock-approvals) broker unlock ;;
+  set-timeout)
+    [[ ${2:-} =~ ^[0-9]+$ && $2 -ge 1 && $2 -le 60 ]] || { echo 'Usage: sudo pi-mcp set-timeout <minutes, 1-60>'; exit 2; }
+    as_mcp set-timeout "$2" ;;
   logs)
     [[ -s $STATE/logs/access.log ]] || { echo '  (no requests yet)'; exit 0; }
     tail -n "${2:-30}" $STATE/logs/access.log 2>/dev/null | /usr/bin/node -e '
       const lines=require("fs").readFileSync(0,"utf8").trim().split("\n").filter(Boolean);
       for (const l of lines){try{const e=JSON.parse(l);console.log(`${e.t.slice(0,19).replace("T"," ")}  ${e.ip.padEnd(15)} ${e.m.padEnd(4)} ${e.path.padEnd(42)} ${String(e.status).padEnd(4)} ${e.auth}${e.tool?"  tool="+e.tool:""}`)}catch{}}' ;;
   status)
-    printf 'Service: %s%s\n' "$(systemctl is-active pi-mcp.service || true)" "$([[ -e $STATE/OFF ]] && echo ' (switched OFF)')"
+    printf 'Service: %s, guard: %s%s\n' "$(systemctl is-active pi-mcp.service || true)" "$(systemctl is-active pi-mcp-broker.service || true)" "$([[ -e $STATE/OFF ]] && echo ' (switched OFF)')"
     printf 'Claude Code job token: %s\n' "$([[ -s $ROOT/secrets/claude-token ]] && date -r $ROOT/secrets/claude-token '+set %Y-%m-%d' || echo 'NOT SET')"
     as_mcp summary
+    broker code-status 2>/dev/null || true
+    p=$(broker list 2>/dev/null | grep -c '^#' || true); echo "Approvals waiting: ${p:-0}"
     echo 'Recent requests:'; "$0" logs 8 ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,19p' "$0"; exit 2 ;;
 esac

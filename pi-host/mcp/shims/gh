@@ -1,0 +1,3 @@
+#!/bin/bash
+# Inside a Pi Control job: GitHub CLI calls are checked and run (with your GitHub login) by the Pi guard.
+exec /usr/bin/node /opt/pi-mcp/app/shim.mjs gh gh "$@"

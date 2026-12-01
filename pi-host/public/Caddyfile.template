@@ -28,6 +28,37 @@ https://:8443 {
 			flush_interval -1
 		}
 	}
+	# Pi Control approvals: a page served by the root Pi guard (not by Video
+	# Pilot). Video Pilot only answers whether this is a trusted browser (and,
+	# for the data calls, whether the PIN is unlocked); anything else gets the
+	# connection dropped. Approving also needs the approval code, which the guard
+	# checks itself.
+	@approvals {
+		host __HOST__
+		path /approvals /approvals/*
+	}
+	handle @approvals {
+		@approvalsData path /approvals/api/*
+		forward_auth 127.0.0.1:5101 {
+			uri /api/owner-check
+			@untrusted status 4xx 5xx
+			handle_response @untrusted {
+				abort
+			}
+		}
+		forward_auth @approvalsData 127.0.0.1:5101 {
+			uri /api/owner-check?pin=1
+			@nopin status 401
+			handle_response @nopin {
+				respond "PIN needed" 401
+			}
+			@untrusted2 status 4xx 5xx
+			handle_response @untrusted2 {
+				abort
+			}
+		}
+		reverse_proxy unix//run/pi-mcp/owner.sock
+	}
 	@portal host __HOST__
 	handle @portal {
 		# No buffering: video and Claude's replies stream as they are made.

@@ -133,6 +133,16 @@ export function createVideoPilotServer({ library, webRoot, decoderPath, port = 5
           return send(res, 200, await pinLock.removeDevice(String(body.pin || ""), String(body.id || ""), visitor));
         } catch (error) { return send(res, error.status || 400, { error: String(error.message || error) }); }
       }
+      // Pi Control approvals (a page served by the Pi guard, not by Video Pilot):
+      // Caddy asks here before letting a request through. Only a trusted
+      // browser on the public address passes, and the page's data calls also
+      // need an unlocked PIN. Requests made on the Pi itself never pass.
+      if (url.pathname === "/api/owner-check" && req.method === "GET") {
+        const trusted = onPublicPort && Boolean(pass?.device);
+        const pinOk = url.searchParams.get("pin") !== "1" || !pinLock || pinLock.allows(deviceKey);
+        if (!trusted) return send(res, 404, "", "text/plain", { "x-gate": "deny" });
+        return send(res, pinOk ? 204 : 401, "", "text/plain");
+      }
       if (pinLock && outside && !pinLock.allows(deviceKey))
         return send(res, 401, { error: "Enter the PIN.", pinRequired: true });
       // Trusted browsers, managed from Pi Health (behind the PIN like the rest).

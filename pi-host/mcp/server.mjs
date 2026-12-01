@@ -9,14 +9,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import net from 'node:net';
 
 const PORT = Number(process.env.PI_MCP_PORT || 5030);
 const PUBLIC = (process.env.PI_MCP_PUBLIC_URL || 'https://videopilot.duckdns.org').replace(/\/+$/, '');
 const RESOURCE = `${PUBLIC}/mcp`;
 const STATE = process.env.PI_MCP_STATE || '/opt/pi-mcp/state';
-const BIN = process.env.PI_MCP_BIN || '/opt/pi-mcp/bin';
-const JOB_USER = process.env.PI_MCP_JOB_USER || 'peachview';
 const VERSION = '1.0.0';
 // Claude's hosted apps use exactly this callback (claude.com kept as a spare).
 const REDIRECTS = ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'];
@@ -29,7 +28,6 @@ const REFRESH_TTL = 90 * 86400;
 const CODE_TTL = 120;
 const PENDING_TTL = 600;
 const MAX_FAILS = 5;
-const JOB_TIMEOUT = 600;
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
 const P = {
@@ -436,7 +434,7 @@ async function piStatus() {
   const [thr, sys, user, vp] = await Promise.all([
     run('vcgencmd', ['get_throttled']),
     run('systemctl', ['is-active', 'video-pilot.service', 'ai-room.service']),
-    run('sudo', ['-n', '-u', JOB_USER, `${BIN}/user-status`], 2500),
+    brokerCall({ op: 'user-status' }, 3000),
     httpUp(5001),
   ]);
   const temp = Number(readFile('/sys/class/thermal/thermal_zone0/temp')) / 1000;
@@ -449,6 +447,8 @@ async function piStatus() {
   const [vpState, airState] = sys.out.split('\n');
   let u = {};
   try { u = JSON.parse(user.out); } catch { /* helper missing */ }
+  const ap = await brokerCall({ op: 'approvals' }, 2000);
+  const pendingApprovals = (ap.list || []).filter((a) => a.status === 'pending').length;
 
   const problems = []; const notes = [];
   // Throttling bits from vcgencmd get_throttled.
@@ -492,13 +492,29 @@ async function piStatus() {
   const head = problems.length ? `Pi needs attention: ${problems.join(' ')}` : 'Pi is healthy.';
   const vitals = `CPU ${temp.toFixed(0)}°C, load ${load[0].toFixed(2)} on ${os.cpus().length} cores, memory ${memUsed.toFixed(1)} of ${memTotal.toFixed(1)} GB used, data disk ${dataDisk}% full, OS card ${osDisk}% full. Up ${fmtDur(uptime)}.`;
   const throttle = nowFlags.length ? '' : (pastFlags.length ? `No throttling right now, but since boot there was ${pastFlags.join(', ')}.` : 'No throttling or under-voltage since boot.');
-  return [head, vitals, throttle, `${svc.join(', ')}.`, readOnly ? 'Read-only protection is on.' : '', ...notes].filter(Boolean).join(' ');
+  if (ap.error) problems.push(`The Pi Control guard (broker) is not answering: ${ap.error}.`);
+  if (pendingApprovals) notes.push(`${pendingApprovals} approval request${pendingApprovals > 1 ? 's are' : ' is'} waiting for the owner.`);
+  const head2 = problems.length ? `Pi needs attention: ${problems.join(' ')}` : 'Pi is healthy.';
+  return [head2, vitals, throttle, `${svc.join(', ')}.`, readOnly ? 'Read-only protection is on.' : '', ...notes].filter(Boolean).join(' ');
 }
 
-// ---------- Claude Code jobs ----------
+// ---------- Claude Code jobs (started and sandboxed by the root broker) ----------
+const BROKER = '/run/pi-mcp/server.sock';
+function brokerCall(req, timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    const s = net.connect(BROKER); let buf = '';
+    const t = setTimeout(() => { s.destroy(); resolve({ error: 'the Pi guard did not answer' }); }, timeoutMs);
+    s.on('error', (e) => { clearTimeout(t); resolve({ error: `the Pi guard is not running (${e.code})` }); });
+    s.on('connect', () => s.write(`${JSON.stringify(req)}\n`));
+    s.on('data', (c) => { buf += c; });
+    s.on('close', () => { clearTimeout(t); try { resolve(JSON.parse(buf.split('\n')[0])); } catch { resolve({ error: 'unreadable answer from the Pi guard' }); } });
+  });
+}
+const jobMinutes = () => Math.min(Math.max(Number(config().jobTimeoutMin) || 20, 1), 60);
 let jobsDb = readJson(P.jobs, { nextId: 1, jobs: [] });
-let current = null; // { id, child, cancelled, timer }
-// Anything still "running" from before a restart was killed with the service.
+let current = null; // { id, sock }
+const queue = [];   // tasks waiting to be resumed after an approval
+// Anything still "running" from before a restart was stopped with the service.
 for (const j of jobsDb.jobs) if (j.status === 'running') { j.status = 'failed'; j.result = 'Interrupted: the connector restarted while this task was running.'; j.endedAt = j.endedAt || Date.now(); }
 const saveJobs = () => { jobsDb.jobs = jobsDb.jobs.slice(-100); writeJson(P.jobs, jobsDb); };
 saveJobs();
@@ -507,98 +523,160 @@ const findJob = (id) => {
   const n = Number(String(id ?? '').replace(/[^0-9]/g, ''));
   return jobsDb.jobs.find((j) => j.id === n);
 };
-const statusWord = { running: 'still running', done: 'done', failed: 'failed', timed_out: 'timed out', cancelled: 'cancelled' };
+const statusWord = { running: 'still running', done: 'done', failed: 'failed', timed_out: 'timed out', cancelled: 'cancelled',
+  waiting_approval: 'waiting for your approval', approval_denied: 'stopped because you denied the approval', approval_expired: 'stopped because the approval expired' };
 const oneLine = (s, n = 140) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+const elapsedOf = (j) => (j.runMs || 0) + (j.status === 'running' && j.segStart ? Date.now() - j.segStart : 0);
 
 function startJob(request, freshFlag) {
   if (current) {
     const j = findJob(current.id);
-    return `Task ${j.id} is still running (${fmtDur((Date.now() - j.startedAt) / 1000)} so far), so I did not start a new one. Its request: "${oneLine(j.request, 100)}". Check it with get_task_result, or cancel it first.`;
+    return `Task ${j.id} is still running (${fmtDur(elapsedOf(j) / 1000)} so far), so I did not start a new one. Its request: "${oneLine(j.request, 100)}". Check it with get_task_result, or cancel it first.`;
   }
   const fresh = Boolean(freshFlag) || /\bfresh\b/i.test(request);
   const prev = fresh ? null : [...jobsDb.jobs].reverse().find((j) => j.sessionId);
   const job = {
-    id: jobsDb.nextId++, request: String(request).slice(0, 4000), status: 'running', startedAt: Date.now(),
+    id: jobsDb.nextId++, request: String(request).slice(0, 4000), status: 'running', startedAt: Date.now(), runMs: 0, segments: 0,
     fresh, resumedFrom: prev ? prev.id : null, sessionId: prev ? prev.sessionId : crypto.randomUUID(),
   };
-  jobsDb.jobs.push(job); saveJobs();
-  const args = ['-n', '-u', JOB_USER, `${BIN}/run-job`, String(job.id), prev ? 'resume' : 'new', job.sessionId];
-  const child = spawn('sudo', args, { stdio: ['pipe', 'pipe', 'pipe'] });
-  current = { id: job.id, child, cancelled: false };
-  let out = ''; let err = '';
-  child.stdout.on('data', (c) => { if (out.length < 4e6) out += c; });
-  child.stderr.on('data', (c) => { if (err.length < 65536) err += c; });
-  child.stdin.end(job.request);
-  current.timer = setTimeout(() => { current && (current.timedOut = true); cancelHelper(job.id); }, (JOB_TIMEOUT + 45) * 1000);
-  child.on('close', (code) => finishJob(job, code, out, err));
-  log('jobs.log', { event: 'start', job: job.id, resume: job.resumedFrom, chars: job.request.length });
-  return `Started task ${job.id}${prev ? `, continuing the Claude Code session from task ${prev.id}` : ' in a fresh Claude Code session'}. It runs in the background for up to 10 minutes. Ask for get_task_result with task ${job.id} in about a minute.`;
+  jobsDb.jobs.push(job);
+  runSegment(job, job.request, Boolean(prev));
+  return `Started task ${job.id}${prev ? `, continuing the Claude Code session from task ${prev.id}` : ' in a fresh Claude Code session'}. It runs in the background for up to ${jobMinutes()} minutes. Ask for get_task_result with task ${job.id} in about a minute.`;
 }
 
-function finishJob(job, code, out, err) {
-  const cur = current; clearTimeout(cur?.timer); current = null;
-  const [main, blockedRaw = ''] = out.split('\n@@PI_MCP_BLOCKED@@\n');
-  let r = null;
-  try { r = JSON.parse(main.trim()); } catch {
-    const m = main.trim().split('\n').reverse().find((l) => l.startsWith('{'));
-    try { r = m ? JSON.parse(m) : null; } catch { r = null; }
-  }
-  if (Array.isArray(r)) r = r.reverse().find((x) => x.type === 'result') || null;
-  job.endedAt = Date.now();
-  job.exitCode = code;
-  if (r?.session_id) job.sessionId = r.session_id;
-  if (typeof r?.total_cost_usd === 'number') job.costUsd = Math.round(r.total_cost_usd * 1000) / 1000;
-  if (r?.num_turns) job.turns = r.num_turns;
-  const denials = (r?.permission_denials || []).map((d) => `${d.tool_name}: ${oneLine(d.tool_input?.command || d.tool_input?.file_path || JSON.stringify(d.tool_input || {}), 90)}`);
-  const blocked = blockedRaw.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => oneLine(l, 120));
-  const blockedCmds = blockedRaw.split('\n').map((l) => l.replace(/^[^:]*\):\s*/, '').trim()).filter(Boolean);
-  const plainDenials = denials.filter((d) => !blockedCmds.some((b) => d.includes(oneLine(b, 60).replace(/…$/, ''))));
-  job.denied = [...new Set([...blocked, ...plainDenials])].slice(0, 10).map(redact);
-  if (cur?.cancelled) job.status = 'cancelled';
-  else if (code === 124 || cur?.timedOut) job.status = 'timed_out';
-  else if (r && r.is_error === false && (r.subtype === 'success' || !r.subtype)) job.status = 'done';
-  else job.status = 'failed';
-  let text = r?.result || (Array.isArray(r?.errors) ? r.errors.join(' ') : '') || '';
-  if (!text && code === 3) text = 'No Claude Code job token is set on the Pi. The owner needs to run: sudo pi-mcp set-claude-token';
-  if (!text && job.status === 'timed_out') text = 'The task hit the 10 minute limit before Claude Code finished. Ask for a follow-up to continue where it stopped.';
-  if (!text && job.status === 'cancelled') text = 'The task was cancelled.';
-  if (!text) text = `Claude Code ended without an answer (exit ${code}). ${oneLine(err, 300)}`;
-  if (r?.api_error_status === 401) text = 'Claude Code could not sign in: the job token on the Pi was rejected (expired, revoked, or pasted incompletely). The owner needs to run claude setup-token and then sudo pi-mcp set-claude-token.';
-  if (r?.subtype === 'error_max_turns') text = `Claude Code hit its step limit. ${text}`;
-  job.result = redact(text).slice(0, 6000);
+function runSegment(job, prompt, resume) {
+  job.status = 'running'; job.segments = (job.segments || 0) + 1; job.segStart = Date.now(); job.approval = null;
   saveJobs();
-  log('jobs.log', { event: 'end', job: job.id, status: job.status, exit: code, secs: Math.round((job.endedAt - job.startedAt) / 1000), cost: job.costUsd, denied: job.denied.length });
+  const s = net.connect(BROKER); let buf = '';
+  current = { id: job.id, sock: s };
+  s.on('error', () => {});
+  s.on('connect', () => s.write(`${JSON.stringify({ op: 'start', task: job.id, segment: job.segments, mode: resume ? 'resume' : 'new', sessionId: job.sessionId, minutes: jobMinutes(), prompt })}\n`));
+  s.on('data', (c) => { buf += c; });
+  s.on('close', () => { let r; try { r = JSON.parse(buf.trim().split('\n').pop()); } catch { r = { error: 'the Pi guard stopped answering' }; } finishSegment(job, r).catch((e) => console.error(e)); });
+  log('jobs.log', { event: 'start', job: job.id, segment: job.segments, resume, chars: prompt.length });
 }
 
-function cancelHelper(id) {
-  execFile('sudo', ['-n', '-u', JOB_USER, `${BIN}/cancel-job`, String(id)], { timeout: 30000 }, () => {});
+async function finishSegment(job, r) {
+  current = null;
+  job.runMs = (job.runMs || 0) + (Date.now() - job.segStart); job.segStart = null; job.endedAt = Date.now();
+  if (r.error && !r.done) {
+    job.status = 'failed'; job.result = `The task could not run: ${r.error}.`;
+  } else {
+    const out = String(r.stdout || '');
+    let c = null;
+    try { c = JSON.parse(out.trim()); } catch {
+      const m = out.trim().split('\n').reverse().find((l) => l.startsWith('{'));
+      try { c = m ? JSON.parse(m) : null; } catch { c = null; }
+    }
+    if (Array.isArray(c)) c = c.reverse().find((x) => x.type === 'result') || null;
+    if (c?.session_id) job.sessionId = c.session_id;
+    if (typeof c?.total_cost_usd === 'number') job.costUsd = Math.round(c.total_cost_usd * 1000) / 1000;
+    if (r.cancelled) job.status = 'cancelled';
+    else if (r.timedOut) job.status = 'timed_out';
+    else if (c && c.is_error === false) job.status = 'done';
+    else job.status = 'failed';
+    let text = c?.result || (Array.isArray(c?.errors) ? c.errors.join(' ') : '') || '';
+    if (c?.api_error_status === 401) text = 'Claude Code could not sign in: the job token on the Pi was rejected (expired, revoked, or pasted incompletely). The owner needs to run claude setup-token and then sudo pi-mcp set-claude-token.';
+    if (!text && r.code === 3) text = 'No Claude Code job token is set on the Pi. The owner needs to run: sudo pi-mcp set-claude-token';
+    if (job.status === 'timed_out') text = `The task hit the ${jobMinutes()} minute limit and was stopped. ${text ? `Its last words: ${oneLine(text, 300)}` : 'Ask for a follow-up to continue where it stopped.'}`;
+    if (!text && job.status === 'cancelled') text = 'The task was cancelled.';
+    if (!text) text = `Claude Code ended without an answer (exit ${r.code}). ${oneLine(r.stderr, 300)}`;
+    if (c?.subtype === 'error_max_turns') text = `Claude Code hit its step limit. ${text}`;
+    job.result = redact(text).slice(0, 6000);
+  }
+  // Anything held for approval during this run?
+  if (job.status === 'done' || job.status === 'failed') {
+    const a = await brokerCall({ op: 'approvals' });
+    const pend = (a.list || []).filter((x) => x.task === job.id && x.status === 'pending');
+    if (pend.length) { job.status = 'waiting_approval'; job.approval = pend[pend.length - 1].id; }
+  }
+  saveJobs();
+  log('jobs.log', { event: 'end', job: job.id, segment: job.segments, status: job.status, exit: r.code, secs: Math.round((r.elapsed || 0) / 1000), cost: job.costUsd, approval: job.approval });
+  drainQueue();
 }
 
-function describeJob(j) {
-  const secs = ((j.endedAt || Date.now()) - j.startedAt) / 1000;
-  if (j.status === 'running') return `Task ${j.id} is still running, ${fmtDur(secs)} so far. Check again in about a minute.`;
-  let s = `Task ${j.id} ${statusWord[j.status] || j.status} after ${fmtDur(secs)}. ${j.result || ''}`;
-  if (j.denied?.length) s += ` Blocked or not allowed during this task: ${j.denied.join('; ')}.`;
+function drainQueue() {
+  if (current || !queue.length) return;
+  const { job, prompt } = queue.shift();
+  if (job.status !== 'waiting_approval' && job.status !== 'queued') return drainQueue();
+  runSegment(job, prompt, true);
+}
+
+// Watch for the owner's answer to a waiting task's approval.
+async function watchApprovals() {
+  const waiting = jobsDb.jobs.filter((j) => j.status === 'waiting_approval' && j.approval);
+  if (!waiting.length) return;
+  const r = await brokerCall({ op: 'approvals' });
+  if (!r.list) return;
+  for (const j of waiting) {
+    const a = r.list.find((x) => x.id === j.approval);
+    if (!a || a.status === 'pending') continue;
+    if (a.status === 'approved') {
+      const items = a.items.map((i) => `- ${i.display.split('\n')[0]}`).join('\n');
+      j.status = 'queued'; j.result = `${j.result || ''} (Approval #${a.id} was granted; resuming.)`;
+      queue.push({ job: j, prompt: `The owner APPROVED approval #${a.id}. Run exactly the approved action(s) again now, unchanged (same command text, same folder):\n${items}\nThen carry on and finish the original task: "${oneLine(j.request, 600)}". End with a short spoken-style summary of everything you did in this task.` });
+      log('jobs.log', { event: 'approval-granted', job: j.id, approval: a.id });
+    } else {
+      j.status = a.status === 'denied' ? 'approval_denied' : 'approval_expired';
+      j.result = `${j.result || ''} The owner ${a.status === 'denied' ? 'denied' : 'did not answer'} approval #${a.id}, so that was not done.`.trim();
+      log('jobs.log', { event: `approval-${a.status}`, job: j.id, approval: a.id });
+    }
+  }
+  saveJobs();
+  drainQueue();
+}
+setInterval(() => watchApprovals().catch(() => {}), 4000).unref();
+
+const fmtClock = (ms) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+async function approvalLines(task) {
+  const r = await brokerCall({ op: 'approvals' });
+  return (r.list || []).filter((a) => a.task === task && a.status === 'pending').map((a) =>
+    `Waiting for your approval #${a.id} (expires at ${fmtClock(a.expiresAt)}): ${a.items.map((i) => `${oneLine(i.display.split('\n')[0], 120)}. ${i.consequence}`).join(' Also: ')} Approve or deny it on the portal's Approvals page, or on the Pi with sudo pi-mcp approve ${a.id}.`);
+}
+async function alsoDidLine(task) {
+  const r = await brokerCall({ op: 'alsodid', task });
+  const list = (r.list || []).slice(-8);
+  return list.length ? `Also did outside the app repos: ${list.map((x) => `${oneLine(x.did, 120)} (undo: ${oneLine(x.undo, 120)})`).join('; ')}.` : '';
+}
+async function describeJob(j) {
+  const secs = elapsedOf(j) / 1000;
+  if (j.status === 'running') return `Task ${j.id} is still running, ${fmtDur(secs)} so far${j.segments > 1 ? ' (resumed after an approval)' : ''}. Check again in about a minute.`;
+  if (j.status === 'queued') return `Task ${j.id} was approved and is waiting to resume (another task is running).`;
+  let s = `Task ${j.id} ${statusWord[j.status] || j.status} after ${fmtDur(secs)} of work. ${j.result || ''}`;
+  if (j.status === 'waiting_approval') s += ` ${(await approvalLines(j.id)).join(' ')}`;
+  const also = await alsoDidLine(j.id);
+  if (also) s += ` ${also}`;
   return s;
 }
 async function getResult(id, wait) {
   const j = findJob(id);
   if (!j) return { text: `I could not find a task with ID ${id}.`, err: true };
   const until = Date.now() + Math.min(Math.max(Number(wait) || 0, 0), 90) * 1000;
-  while (j.status === 'running' && Date.now() < until) await new Promise((r) => setTimeout(r, 1000));
-  return { text: describeJob(j) };
+  while ((j.status === 'running' || j.status === 'queued') && Date.now() < until) await new Promise((r) => setTimeout(r, 1000));
+  return { text: await describeJob(j) };
 }
 function listRecent() {
   const list = jobsDb.jobs.slice(-10).reverse();
   if (!list.length) return 'The Pi has not run any tasks yet.';
-  return list.map((j) => `Task ${j.id}, ${fmtTime(j.startedAt)}, ${statusWord[j.status] || j.status}: "${oneLine(j.request, 80)}" → ${j.status === 'running' ? 'in progress' : oneLine(j.result, 140)}`).join('\n');
+  return list.map((j) => `Task ${j.id}, ${fmtTime(j.startedAt)}, ${statusWord[j.status] || j.status}${j.status === 'waiting_approval' ? ` (approval #${j.approval})` : ''}: "${oneLine(j.request, 80)}" → ${j.status === 'running' ? 'in progress' : oneLine(j.result, 140)}`).join('\n');
 }
-function cancelJob(id) {
+async function listPending() {
+  const r = await brokerCall({ op: 'approvals' });
+  if (r.error) return { text: `I could not read the approvals: ${r.error}.`, err: true };
+  const pend = (r.list || []).filter((a) => a.status === 'pending');
+  if (!pend.length) return { text: 'No approvals are waiting.' };
+  return { text: pend.map((a) => `Approval #${a.id} for task ${a.task}, expires at ${fmtClock(a.expiresAt)}. ${a.items.map((i) => `It wants to: ${oneLine(i.display, 300)}. Risk: ${i.consequence}${i.jobSays ? ` The job says: ${oneLine(i.jobSays, 200)}` : ''}`).join(' And: ')}`).join('\n') + '\nOnly the owner can answer these, on the portal Approvals page or with sudo pi-mcp approve or deny on the Pi.' };
+}
+async function cancelJob(id) {
   const j = findJob(id);
   if (!j) return { text: `I could not find a task with ID ${id}.`, err: true };
+  if (j.status === 'waiting_approval' || j.status === 'queued') {
+    j.status = 'cancelled'; j.result = `${j.result || ''} Cancelled while waiting for approval.`.trim(); saveJobs();
+    const q = queue.findIndex((x) => x.job === j); if (q >= 0) queue.splice(q, 1);
+    return { text: `Task ${j.id} is cancelled. Its approval request stays on the list until it expires; answering it now has no effect.` };
+  }
   if (j.status !== 'running' || !current || current.id !== j.id) return { text: `Task ${j.id} is not running (it is ${statusWord[j.status] || j.status}).` };
-  current.cancelled = true;
-  cancelHelper(j.id);
+  await brokerCall({ op: 'cancel', task: j.id }, 45000);
   log('jobs.log', { event: 'cancel', job: j.id });
   return { text: `Stopping task ${j.id}. It should show as cancelled within a few seconds.` };
 }
@@ -615,7 +693,7 @@ const TOOLS = [
   {
     name: 'run_task',
     title: 'Run a task on the Pi',
-    description: "Hand a bigger job to Claude Code on the Pi, such as 'figure out why Video Pilot is stuttering' or 'restart AI Room and check it came back'. Returns a task ID at once; the job runs in the background for up to 10 minutes, so check it later with get_task_result. By default it continues the previous Claude Code session, so follow-ups like 'now fix what you found' work; set fresh to true (or say 'fresh') for a clean start. One task at a time. Some actions are blocked for safety (SSH, firewall and router settings, Caddy and portal sign-in, user accounts and passwords, read-only mode, backups, this connector); the job explains what it needs instead.",
+    description: "Hand a bigger job to Claude Code on the Pi, such as 'figure out why Video Pilot is stuttering' or 'restart AI Room and check it came back'. Returns a task ID at once; the job runs in the background (up to 20 minutes by default), so check it later with get_task_result. By default it continues the previous Claude Code session, so follow-ups like 'now fix what you found' work; set fresh to true (or say 'fresh') for a clean start. One task at a time. Most work just runs. Actions that could cause real damage (lockout, data loss, boot, security, paid accounts) are held for the owner's approval: the task then shows 'waiting for your approval #N' and resumes by itself once the owner approves. A few things are never allowed (this connector, the approval system, backups, reading secrets).",
     inputSchema: {
       type: 'object',
       properties: {
@@ -629,7 +707,7 @@ const TOOLS = [
   {
     name: 'get_task_result',
     title: 'Get a task result',
-    description: "Status of a task from run_task: running, done, failed, timed out or cancelled, with elapsed time and Claude Code's final answer in plain language. Optionally waits up to wait_seconds (max 90) for a running task to finish.",
+    description: "Status of a task from run_task: running, done, failed, timed out, cancelled or waiting for the owner's approval, with elapsed time, Claude Code's final answer in plain language, any approval it is waiting for, and an 'also did' list of changes it made outside the app repos (with how to undo them). Optionally waits up to wait_seconds (max 90) for a running task to finish.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -644,6 +722,13 @@ const TOOLS = [
     name: 'list_recent_tasks',
     title: 'Recent tasks',
     description: "The last 10 tasks the Pi ran, newest first: ID, request, status, start time and a one-line result. Use it for 'what did the Pi last do?'.",
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'list_pending_approvals',
+    title: 'Pending approvals',
+    description: "Actions that Pi tasks want to take but that are held for the owner's approval: number, task, the exact command or change, the risk, and when it expires. Read-only: approvals can only be answered by the owner (portal Approvals page or on the Pi), never through this connector.",
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
@@ -666,6 +751,7 @@ async function callTool(name, a = {}) {
     }
     case 'get_task_result': return getResult(a.job_id, a.wait_seconds);
     case 'list_recent_tasks': return { text: listRecent() };
+    case 'list_pending_approvals': return listPending();
     case 'cancel_task': return cancelJob(a.job_id);
     default: return null;
   }
@@ -685,7 +771,7 @@ async function handleRpc(msg, ctx) {
         protocolVersion: PROTOCOLS.includes(want) ? want : PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'pi-control', title: 'Pi Control', version: VERSION },
-        instructions: "Controls the owner's Raspberry Pi at home. pi_status answers quick health questions in about a second. For anything bigger use run_task (returns a task ID at once), then get_task_result to fetch the answer; follow-ups continue the same Claude Code session unless fresh is set. Replies are short plain text meant to be read aloud.",
+        instructions: "Controls the owner's Raspberry Pi at home. pi_status answers quick health questions in about a second. For anything bigger use run_task (returns a task ID at once), then get_task_result to fetch the answer; follow-ups continue the same Claude Code session unless fresh is set. Risky actions are held for the owner's approval (list_pending_approvals shows them); you cannot approve them, only tell the owner. Replies are short plain text meant to be read aloud.",
       });
     }
     case 'ping': return reply({});
@@ -780,4 +866,4 @@ server.headersTimeout = 20000;
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`pi-control MCP on 127.0.0.1:${PORT} for ${RESOURCE}; IP lock ${IP_ALLOW.length ? IP_ALLOW.join(',') : 'off'}`);
 });
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { if (current) cancelHelper(current.id); server.close(); setTimeout(() => process.exit(0), 500).unref(); });
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { server.close(); setTimeout(() => process.exit(0), 500).unref(); });

@@ -41,25 +41,33 @@ if [[ $OVERLAY == 1 ]] && ! grep -q '^pi-mcp:' $LOWER/etc/passwd; then
   echo "Added pi-mcp to the protected root too"
 fi
 
-# 2. App files (root-owned: neither the service nor jobs can change them).
-install -d -m 0755 -o root -g root $ROOT $ROOT/app $ROOT/bin
-install -m 0644 -o root -g root "$SRC"/server.mjs "$SRC"/admin.mjs "$SRC"/guard.mjs "$SRC"/job-settings.json "$SRC"/job-prompt.md $ROOT/app/
-install -m 0755 -o root -g root "$SRC"/run-job "$SRC"/cancel-job "$SRC"/user-status $ROOT/bin/
+# 2. App files (root-owned: neither the services nor jobs can change them).
+install -d -m 0755 -o root -g root $ROOT $ROOT/app $ROOT/app/shims $ROOT/bin
+install -m 0644 -o root -g root "$SRC"/server.mjs "$SRC"/admin.mjs "$SRC"/adminsock.mjs "$SRC"/guard.mjs "$SRC"/policy.mjs \
+  "$SRC"/broker.mjs "$SRC"/shim.mjs "$SRC"/netfwd.mjs "$SRC"/approvals.html "$SRC"/job-settings.json "$SRC"/job-prompt.md $ROOT/app/
+install -m 0755 -o root -g root "$SRC"/shims/* $ROOT/app/shims/
+install -m 0755 -o root -g root "$SRC"/run-job "$SRC"/user-status $ROOT/bin/
+rm -f $ROOT/bin/cancel-job
 install -d -m 0700 -o pi-mcp -g pi-mcp $ROOT/state $ROOT/state/logs
 install -d -m 0700 -o peachview -g peachview $ROOT/secrets
-install -d -m 0755 -o peachview -g peachview /home/peachview/pi-tasks /home/peachview/pi-tasks/notes
-install -d -m 0700 -o peachview -g peachview /home/peachview/pi-tasks/.run
+install -d -m 0755 -o peachview -g peachview /home/peachview/pi-tasks /home/peachview/pi-tasks/notes /home/peachview/pi-tasks/tmp
+install -d -m 0700 -o peachview -g peachview /home/peachview/pi-tasks/.run /home/peachview/pi-tasks/.claude-home
+# Jobs keep their Claude Code state in their own folder now; bring earlier sessions along.
+old=/home/peachview/.claude/projects/-home-peachview-pi-tasks new=/home/peachview/pi-tasks/.claude-home/projects/-home-peachview-pi-tasks
+if [[ -d $old && ! -d $new ]]; then install -d -o peachview -g peachview -m 0700 "$(dirname "$new")"; cp -a "$old" "$new"; fi
 
 # 3. System files (both layers).
-visudo -cf "$SRC"/sudoers.pi-mcp >/dev/null
-put_sys "$SRC"/sudoers.pi-mcp /etc/sudoers.d/pi-mcp 0440
 put_sys "$SRC"/pi-mcp /usr/local/sbin/pi-mcp 0755
-put_sys "$SRC"/pi-mcp.service /etc/systemd/system/pi-mcp.service 0644
-ln -sf /etc/systemd/system/pi-mcp.service /etc/systemd/system/multi-user.target.wants/pi-mcp.service
-[[ $OVERLAY == 1 ]] && ln -sf /etc/systemd/system/pi-mcp.service $LOWER/etc/systemd/system/multi-user.target.wants/pi-mcp.service
+for u in pi-mcp.service pi-mcp-broker.service pi-mcp-jobs.slice; do put_sys "$SRC"/$u /etc/systemd/system/$u 0644; done
+for u in pi-mcp.service pi-mcp-broker.service; do
+  ln -sf /etc/systemd/system/$u /etc/systemd/system/multi-user.target.wants/$u
+  [[ $OVERLAY == 1 ]] && ln -sf /etc/systemd/system/$u $LOWER/etc/systemd/system/multi-user.target.wants/$u
+done
+# The service no longer needs sudo: the broker starts jobs itself.
+rm -f /etc/sudoers.d/pi-mcp; [[ $OVERLAY == 1 ]] && rm -f $LOWER/etc/sudoers.d/pi-mcp
 lower_ro
 
 systemctl daemon-reload
-systemctl restart pi-mcp.service || true
+if [[ ! -e $ROOT/state/OFF ]]; then systemctl restart pi-mcp-broker.service; sleep 1; systemctl restart pi-mcp.service || true; fi
 sleep 1
-systemctl is-active pi-mcp.service
+systemctl is-active pi-mcp-broker.service pi-mcp.service

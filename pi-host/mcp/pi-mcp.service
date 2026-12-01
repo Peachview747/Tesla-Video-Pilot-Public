@@ -1,7 +1,7 @@
 [Unit]
 Description=Pi Control connector (MCP server for the Claude app)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target pi-mcp-broker.service
+Wants=network-online.target pi-mcp-broker.service
 RequiresMountsFor=/opt /home
 # "sudo pi-mcp off" creates this file: the service stays off, even after a reboot.
 ConditionPathExists=!/opt/pi-mcp/state/OFF

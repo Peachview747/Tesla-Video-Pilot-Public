@@ -1,0 +1,3 @@
+#!/bin/bash
+# Inside a Pi Control job: sudo is checked and run by the Pi guard (broker).
+exec /usr/bin/node /opt/pi-mcp/app/shim.mjs sudo sudo "$@"

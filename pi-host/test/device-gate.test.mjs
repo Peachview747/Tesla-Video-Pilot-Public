@@ -72,10 +72,15 @@ test("on the public port an untrusted browser gets nothing; enrolling needs the 
   const status = await (await fetch(outside + "/api/gate", { headers: { cookie: pass, "x-vp-device": key } })).json();
   assert.deepEqual([status.enforced, status.here, status.devices.map(d => [d.name, d.current])], [true, "trusted", [["Tesla", true]]]);
 
+  assert.equal((await fetch(outside + "/api/owner-check", { headers: { cookie: pass } })).status, 204, "approvals: a trusted browser passes the page check");
+  assert.equal((await fetch(outside + "/api/owner-check?pin=1", { headers: { cookie: pass } })).status, 401, "approvals data also needs the PIN");
+  assert.equal((await fetch(outside + "/api/owner-check?pin=1", { headers: { cookie: pass, "x-vp-device": key } })).status, 204);
+  assert.equal((await fetch(local + "/api/owner-check")).status, 404, "requests from the Pi itself (a job) never pass the approvals check");
   assert.equal((await fetch(local + "/api/queue")).status, 200, "the Pi itself is unaffected");
   assert.equal((await fetch(local + "/api/gate/enroll", { method: "POST", body: "{}" })).status, 400, "enrolling only happens on the public address");
   await fetch(local + "/api/gate/open", { method: "POST", body: JSON.stringify({ minutes: 10 }) });
   assert.equal((await fetch(outside + "/")).status, 200, "an open window lets a new browser reach the PIN");
+  assert.equal((await fetch(outside + "/api/owner-check")).status, 404, "an open window does not let a new browser reach approvals");
 });
 
 test("a recovery key opens the door once from any browser, then a new key replaces it", async t => {
