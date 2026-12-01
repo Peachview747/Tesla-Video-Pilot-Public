@@ -117,21 +117,30 @@ export class Library {
     return ["--js-runtimes", `node:${process.execPath}`, ...(existsSync(this.cookiesFile) ? ["--cookies", this.cookiesFile] : [])];
   }
 
+  // Signed in means YouTube accepts the saved cookies, not just that they exist.
+  // The answer is kept for a few minutes so the page is not asking YouTube on every poll.
   async signedIn() {
-    try { return /\t(SAPISID|__Secure-3PSID)\t/.test(await readFile(this.cookiesFile, "utf8")); } catch { return false; }
+    if (this.signedInCache && Date.now() - this.signedInCache.at < 5 * 60_000) return this.signedInCache.value;
+    let value = false;
+    try {
+      const text = await readFile(this.cookiesFile, "utf8");
+      if (/\t(SAPISID|__Secure-3PSID)\t/.test(text)) value = await youtubeAcceptsCookies(text);
+    } catch { value = false; }
+    this.signedInCache = { at: Date.now(), value };
+    return value;
   }
 
   async saveCookies(text) {
     const cookies = String(text || "").trim();
     if (!/\t(SAPISID|__Secure-3PSID)\t/.test(cookies)) throw new Error("Those cookies are not signed in to YouTube.");
     await writeFile(this.cookiesFile, cookies + "\n", { mode: 0o600 });
-    this.subscriptionCache = null; this.recommendedCache = null; this.channelListCache = null;
+    this.subscriptionCache = null; this.recommendedCache = null; this.channelListCache = null; this.signedInCache = null;
     this.notify();
   }
 
   async clearCookies() {
     await unlink(this.cookiesFile).catch(() => {});
-    this.subscriptionCache = null; this.recommendedCache = null; this.channelListCache = null;
+    this.subscriptionCache = null; this.recommendedCache = null; this.channelListCache = null; this.signedInCache = null;
     this.notify();
   }
 
@@ -727,4 +736,21 @@ function mapEntries(entries = []) {
     // A finished broadcast: watchable, but often hours long.
     ...(entry.live_status === "was_live" ? { stream: true } : {}),
   }));
+}
+
+// Ask YouTube's home page with the saved cookies: a signed-in page says so.
+async function youtubeAcceptsCookies(text) {
+  const header = text.split("\n")
+    .filter(line => line && !line.startsWith("#"))
+    .map(line => line.split("\t"))
+    .filter(f => f.length >= 7 && /(^|\.)(youtube|google)\.com$/.test(f[0].replace(/^\./, "")))
+    .map(f => `${f[5]}=${f[6]}`).join("; ");
+  if (!header) return false;
+  try {
+    const response = await fetch("https://www.youtube.com/", {
+      headers: { cookie: header, "user-agent": "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36", "accept-language": "en-US,en;q=0.9" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    return /"LOGGED_IN":\s*true/.test(await response.text());
+  } catch { return false; }
 }
