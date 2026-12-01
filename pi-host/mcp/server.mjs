@@ -563,6 +563,7 @@ function finishJob(job, code, out, err) {
   if (!text && job.status === 'timed_out') text = 'The task hit the 10 minute limit before Claude Code finished. Ask for a follow-up to continue where it stopped.';
   if (!text && job.status === 'cancelled') text = 'The task was cancelled.';
   if (!text) text = `Claude Code ended without an answer (exit ${code}). ${oneLine(err, 300)}`;
+  if (r?.api_error_status === 401) text = 'Claude Code could not sign in: the job token on the Pi was rejected (expired, revoked, or pasted incompletely). The owner needs to run claude setup-token and then sudo pi-mcp set-claude-token.';
   if (r?.subtype === 'error_max_turns') text = `Claude Code hit its step limit. ${text}`;
   job.result = redact(text).slice(0, 6000);
   saveJobs();
