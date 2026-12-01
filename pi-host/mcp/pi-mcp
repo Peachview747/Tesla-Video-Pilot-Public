@@ -42,6 +42,7 @@ case "${1:-status}" in
     chown peachview:peachview $ROOT/secrets/claude-token.new; mv $ROOT/secrets/claude-token.new $ROOT/secrets/claude-token
     echo "Saved. It is valid for about a year; pi_status warns 30 days before it runs out." ;;
   logs)
+    [[ -s $STATE/logs/access.log ]] || { echo '  (no requests yet)'; exit 0; }
     tail -n "${2:-30}" $STATE/logs/access.log 2>/dev/null | /usr/bin/node -e '
       const lines=require("fs").readFileSync(0,"utf8").trim().split("\n").filter(Boolean);
       for (const l of lines){try{const e=JSON.parse(l);console.log(`${e.t.slice(0,19).replace("T"," ")}  ${e.ip.padEnd(15)} ${e.m.padEnd(4)} ${e.path.padEnd(42)} ${String(e.status).padEnd(4)} ${e.auth}${e.tool?"  tool="+e.tool:""}`)}catch{}}' ;;
