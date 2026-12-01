@@ -131,6 +131,29 @@ function checkCode(code) {
   return { ok: false, error: s.locked ? 'Wrong code. Portal approvals are now locked; unlock on the Pi with sudo pi-mcp unlock-approvals.' : `Wrong code. ${MAX_CODE_FAILS - s.fails} tries left.` };
 }
 
+// Setting the approval code from the page needs the owner's Pi Control
+// passphrase (the one asked when connecting Claude). Only a salted hash of it
+// exists, readable by root and the connector, never by jobs.
+const OWNER_PASS = '/opt/pi-mcp/state/config.json';
+function setCodeWithPassphrase(passphrase, code) {
+  const s = codeState();
+  if (s.passLocked) return { ok: false, error: 'Too many wrong passphrases. Unlock on the Pi: sudo pi-mcp unlock-approvals' };
+  if (!/^\d{6,12}$/.test(String(code || ''))) return { ok: false, error: 'Use 6 to 12 digits for the code.' };
+  const rec = readJson(OWNER_PASS, {}).passphrase;
+  if (!rec) return { ok: false, error: 'No Pi Control owner passphrase is set on the Pi.' };
+  const key = crypto.scryptSync(String(passphrase || ''), Buffer.from(rec.salt, 'base64'), 64, { N: rec.N, r: 8, p: 1, maxmem: 256 * 1024 * 1024 });
+  if (!crypto.timingSafeEqual(key, Buffer.from(rec.hash, 'base64'))) {
+    s.passFails = (s.passFails || 0) + 1; if (s.passFails >= MAX_CODE_FAILS) s.passLocked = true;
+    fs.writeFileSync(CODE, JSON.stringify(s), { mode: 0o600 });
+    log({ ev: 'approval-code-passphrase-wrong', fails: s.passFails, locked: Boolean(s.passLocked) });
+    return { ok: false, error: s.passLocked ? 'Wrong passphrase. Setting the code from the page is now locked; unlock on the Pi with sudo pi-mcp unlock-approvals.' : `Wrong passphrase. ${MAX_CODE_FAILS - s.passFails} tries left.` };
+  }
+  const salt = crypto.randomBytes(16);
+  fs.writeFileSync(CODE, JSON.stringify({ salt: salt.toString('base64'), hash: crypto.scryptSync(String(code), salt, 32, { N: 16384 }).toString('base64'), fails: 0, locked: false, passFails: 0, passLocked: false, setAt: new Date().toISOString(), setFrom: 'portal' }), { mode: 0o600 });
+  log({ ev: 'approval-code-set', from: 'portal' });
+  return { ok: true };
+}
+
 // ---------- undo copies and "also did" ----------
 function undoCopy(task, files) {
   const out = [];
@@ -424,7 +447,7 @@ lineServer(`${RUN}/admin.sock`, 0, 0, 0o600, async (sock, req) => {
     fs.writeFileSync(CODE, JSON.stringify({ salt: salt.toString('base64'), hash: crypto.scryptSync(String(req.code), salt, 32, { N: 16384 }).toString('base64'), fails: 0, locked: false, setAt: new Date().toISOString() }), { mode: 0o600 });
     log({ ev: 'approval-code-set' }); return reply(sock, { ok: true });
   }
-  if (req.op === 'unlock') { const s = codeState(); s.fails = 0; s.locked = false; fs.writeFileSync(CODE, JSON.stringify(s), { mode: 0o600 }); log({ ev: 'approval-code-unlocked' }); return reply(sock, { ok: true }); }
+  if (req.op === 'unlock') { const s = codeState(); s.fails = 0; s.locked = false; s.passFails = 0; s.passLocked = false; fs.writeFileSync(CODE, JSON.stringify(s), { mode: 0o600 }); log({ ev: 'approval-code-unlocked' }); return reply(sock, { ok: true }); }
   if (req.op === 'code-status') { const s = codeState(); return reply(sock, { set: Boolean(s.hash), locked: Boolean(s.locked), fails: s.fails || 0 }); }
   return reply(sock, { error: 'unknown op' });
 });
@@ -445,7 +468,15 @@ const owner = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/approvals/api/list') {
       sweep(); const s = codeState();
-      return sendJ(200, { list: A.list.slice(-30).reverse().map(publicApproval), codeSet: Boolean(s.hash), locked: Boolean(s.locked) });
+      return sendJ(200, { list: A.list.slice(-30).reverse().map(publicApproval), codeSet: Boolean(s.hash), locked: Boolean(s.locked), passLocked: Boolean(s.passLocked) });
+    }
+    if (req.method === 'POST' && url.pathname === '/approvals/api/set-code') {
+      const t = now(); const r = (ownerRate.get(ip) || []).filter((x) => t - x < 60000); r.push(t); ownerRate.set(ip, r);
+      if (r.length > 10) return sendJ(429, { error: 'Too many tries. Wait a minute.' });
+      let body = ''; for await (const c of req) { body += c; if (body.length > 4096) return sendJ(413, { error: 'too large' }); }
+      const b = JSON.parse(body || '{}');
+      const result = setCodeWithPassphrase(b.passphrase, b.code);
+      return sendJ(result.ok ? 200 : 403, result);
     }
     if (req.method === 'POST' && url.pathname === '/approvals/api/decide') {
       const t = now(); const r = (ownerRate.get(ip) || []).filter((x) => t - x < 60000); r.push(t); ownerRate.set(ip, r);

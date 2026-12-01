@@ -69,7 +69,7 @@ An approval:
 Unanswered requests expire after 15 minutes.
 
 The owner answers:
-- on the portal's Approvals page (trusted browser, PIN, approval code); or
+- on the portal's Approvals page (trusted browser, PIN, approval code; the code is set or reset on that page with the Pi Control owner passphrase); or
 - on the Pi with `sudo pi-mcp approve N` or `sudo pi-mcp deny N`.
 
 AI Room's spoken alerts announce new requests on any open portal page.

@@ -40,9 +40,21 @@ button.no{border-color:var(--no);color:var(--no)}
   </section>
   <section id="body">
     <p class="small" id="intro">Things a Pi task wants to do that could cause real damage. Nothing here runs unless you approve it. Approving needs your approval code; it covers only the exact command shown, once, within 15 minutes.</p>
+    <div id="setup" class="card" style="display:none">
+      <p id="setupWhy" class="risk"></p>
+      <p class="small">Prove it is you with your Pi Control owner passphrase (the one you typed when you connected Claude to the Pi), then choose a short code (6 to 12 digits). After this, approving needs only the code.</p>
+      <div class="row" style="flex-direction:column;align-items:stretch">
+        <input id="pp" type="password" autocomplete="current-password" placeholder="Owner passphrase" style="width:100%;letter-spacing:normal">
+        <input id="c1" type="password" inputmode="numeric" autocomplete="new-password" placeholder="New code" style="width:100%">
+        <input id="c2" type="password" inputmode="numeric" autocomplete="new-password" placeholder="Same code again" style="width:100%">
+        <button id="setGo" class="go">Save code</button>
+      </div>
+      <p id="setMsg" class="msg"></p>
+    </div>
     <div id="pending"></div>
     <h2 style="font-size:19px;margin:22px 0 10px">Recent</h2>
     <div id="recent"></div>
+    <p class="small" style="margin-top:20px"><a href="#" id="changeCode">Change the approval code</a></p>
   </section>
 </main>
 <script>
@@ -83,8 +95,8 @@ function card(a, live, state) {
     const code = el('input'); code.type = 'password'; code.inputMode = 'numeric'; code.autocomplete = 'off'; code.placeholder = 'Code'; code.setAttribute('aria-label', 'Approval code');
     const yes = el('button', 'go', 'Approve'); const no = el('button', 'no', 'Deny');
     const msg = el('p', 'msg');
-    if (!state.codeSet) { code.disabled = true; yes.disabled = true; msg.textContent = 'Set an approval code on the Pi first (sudo pi-mcp set-approval-code). You can still deny here, or approve over SSH.'; }
-    if (state.locked) { code.disabled = true; yes.disabled = true; msg.textContent = 'Approving here is locked after too many wrong codes. Unlock on the Pi: sudo pi-mcp unlock-approvals'; msg.className = 'msg bad'; }
+    if (!state.codeSet) { code.disabled = true; yes.disabled = true; msg.textContent = 'Choose your approval code above first. You can still deny here.'; }
+    if (state.locked) { code.disabled = true; yes.disabled = true; msg.textContent = 'Approving here is locked after too many wrong codes. Set a new code above with your owner passphrase.'; msg.className = 'msg bad'; }
     const decide = async (decision) => {
       yes.disabled = no.disabled = true; msg.className = 'msg'; msg.textContent = 'Sending…';
       const r = await fetch('/approvals/api/decide', { method: 'POST', headers: hdr({ 'content-type': 'application/json' }), body: JSON.stringify({ id: a.id, decision, code: code.value, seen: a.items.length }) });
@@ -101,10 +113,26 @@ async function load() {
   const r = await fetch('/approvals/api/list', { headers: hdr(), cache: 'no-store' });
   if (r.status === 401 || r.status === 403) { $('body').style.display = 'none'; $('pin').style.display = 'block'; return; }
   const s = await r.json();
+  const needSetup = !s.codeSet || s.locked || showSetup;
+  $('setup').style.display = needSetup ? 'block' : 'none';
+  $('setupWhy').textContent = s.passLocked ? 'Setting the code here is locked after too many wrong passphrases. Unlock on the Pi: sudo pi-mcp unlock-approvals' : !s.codeSet ? 'Choose your approval code first.' : s.locked ? 'Too many wrong codes. Choose a new code.' : 'Change your approval code.';
   const pend = s.list.filter((a) => a.status === 'pending'); const rest = s.list.filter((a) => a.status !== 'pending').slice(0, 12);
   $('pending').replaceChildren(...(pend.length ? pend.map((a) => card(a, true, s)) : [el('p', 'card empty', 'Nothing is waiting for approval.')]));
   $('recent').replaceChildren(...(rest.length ? rest.map((a) => card(a, false, s)) : [el('p', 'empty', 'None yet.')]));
 }
+let showSetup = false;
+$('changeCode').onclick = (e) => { e.preventDefault(); showSetup = true; load(); $('pp').focus(); };
+$('setGo').onclick = async () => {
+  const m = $('setMsg'); m.className = 'msg';
+  if (!/^\d{6,12}$/.test($('c1').value)) { m.className = 'msg bad'; m.textContent = 'Use 6 to 12 digits.'; return; }
+  if ($('c1').value !== $('c2').value) { m.className = 'msg bad'; m.textContent = 'The two codes do not match.'; return; }
+  m.textContent = 'Saving…'; $('setGo').disabled = true;
+  const r = await fetch('/approvals/api/set-code', { method: 'POST', headers: hdr({ 'content-type': 'application/json' }), body: JSON.stringify({ passphrase: $('pp').value, code: $('c1').value }) });
+  const b = await r.json().catch(() => ({}));
+  $('setGo').disabled = false; $('pp').value = ''; $('c1').value = ''; $('c2').value = '';
+  if (r.ok && b.ok) { m.className = 'msg ok'; m.textContent = 'Saved. Use this code to approve.'; showSetup = false; setTimeout(load, 1200); }
+  else { m.className = 'msg bad'; m.textContent = b.error || 'That did not work.'; }
+};
 (async () => {
   const st = await pinStatus();
   if (!st.unlocked) { $('body').style.display = 'none'; $('pin').style.display = 'block'; $('pinIn').focus(); return; }
