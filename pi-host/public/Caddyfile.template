@@ -12,6 +12,22 @@
 https://:8443 {
 	tls __CERT__ __KEY__
 	header -Server
+	# Pi Control connector (the Claude app's MCP access). Anthropic's servers
+	# have no trusted-browser cookie, so these paths skip the browser gate and
+	# go to their own OAuth-protected server instead (127.0.0.1:5030), which
+	# also limits /mcp and the token endpoints to Anthropic's address ranges.
+	@pimcp {
+		host __HOST__
+		path /mcp /oauth/authorize /oauth/token /oauth/register /oauth/revoke /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server /.well-known/oauth-authorization-server/mcp
+	}
+	handle @pimcp {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy 127.0.0.1:5030 {
+			flush_interval -1
+		}
+	}
 	@portal host __HOST__
 	handle @portal {
 		# No buffering: video and Claude's replies stream as they are made.

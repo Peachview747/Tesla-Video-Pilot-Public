@@ -1,0 +1,54 @@
+#!/bin/bash
+# Admin switch for the Pi Control connector (the Claude app's MCP access).
+#   sudo pi-mcp off              EMERGENCY: stop it, cut every Claude connection, stay off after reboots
+#   sudo pi-mcp on               turn it back on (you then reconnect it in the Claude app)
+#   sudo pi-mcp revoke           cut every Claude connection but keep the service running
+#   sudo pi-mcp status           what is running, who is connected, recent requests
+#   sudo pi-mcp set-passphrase   set the owner passphrase asked on the sign-in page
+#   sudo pi-mcp set-claude-token save the long-lived token from "claude setup-token"
+#   sudo pi-mcp unlock           reopen sign-in after too many wrong passphrases
+#   sudo pi-mcp logs [n]         last n requests (default 30)
+set -euo pipefail
+[[ $EUID == 0 ]] || exec sudo "$0" "$@"
+ROOT=/opt/pi-mcp; STATE=$ROOT/state
+as_mcp() { runuser -u pi-mcp -- env PI_MCP_STATE=$STATE /usr/bin/node $ROOT/app/admin.mjs "$@"; }
+case "${1:-status}" in
+  off)
+    touch $STATE/OFF; chown pi-mcp:pi-mcp $STATE/OFF
+    systemctl stop pi-mcp.service
+    as_mcp revoke-all
+    echo "Pi Control is OFF and every Claude connection is cut. It stays off after reboots. Turn on again: sudo pi-mcp on" ;;
+  on)
+    rm -f $STATE/OFF
+    systemctl start pi-mcp.service
+    sleep 1; systemctl is-active pi-mcp.service
+    echo "Pi Control is on. If you used 'off', reconnect it in the Claude app (Settings > Connectors)." ;;
+  revoke)
+    systemctl stop pi-mcp.service; as_mcp revoke-all
+    [[ -e $STATE/OFF ]] || systemctl start pi-mcp.service
+    echo "Done. The Claude app must sign in again (Settings > Connectors > Pi Control > Connect)." ;;
+  unlock) as_mcp unlock ;;
+  set-passphrase)
+    read -rsp 'New owner passphrase (12+ characters): ' a; echo
+    read -rsp 'Same again: ' b; echo
+    [[ "$a" == "$b" ]] || { echo 'They do not match. Nothing changed.'; exit 1; }
+    printf '%s' "$a" | as_mcp set-passphrase; unset a b ;;
+  set-claude-token)
+    echo 'Paste the token printed by "claude setup-token" (starts with sk-ant-oat). It will not show.'
+    read -rsp 'Token: ' t; echo
+    [[ $t =~ ^sk-ant-oat[0-9A-Za-z_-]{20,}$ ]] || { echo 'That does not look like a setup-token token. Nothing changed.'; exit 1; }
+    install -d -o peachview -g peachview -m 0700 $ROOT/secrets
+    umask 077; printf '%s' "$t" > $ROOT/secrets/claude-token.new; unset t
+    chown peachview:peachview $ROOT/secrets/claude-token.new; mv $ROOT/secrets/claude-token.new $ROOT/secrets/claude-token
+    echo "Saved. It is valid for about a year; pi_status warns 30 days before it runs out." ;;
+  logs)
+    tail -n "${2:-30}" $STATE/logs/access.log 2>/dev/null | /usr/bin/node -e '
+      const lines=require("fs").readFileSync(0,"utf8").trim().split("\n").filter(Boolean);
+      for (const l of lines){try{const e=JSON.parse(l);console.log(`${e.t.slice(0,19).replace("T"," ")}  ${e.ip.padEnd(15)} ${e.m.padEnd(4)} ${e.path.padEnd(42)} ${String(e.status).padEnd(4)} ${e.auth}${e.tool?"  tool="+e.tool:""}`)}catch{}}' ;;
+  status)
+    printf 'Service: %s%s\n' "$(systemctl is-active pi-mcp.service || true)" "$([[ -e $STATE/OFF ]] && echo ' (switched OFF)')"
+    printf 'Claude Code job token: %s\n' "$([[ -s $ROOT/secrets/claude-token ]] && date -r $ROOT/secrets/claude-token '+set %Y-%m-%d' || echo 'NOT SET')"
+    as_mcp summary
+    echo 'Recent requests:'; "$0" logs 8 ;;
+  *) sed -n '2,11p' "$0"; exit 2 ;;
+esac
