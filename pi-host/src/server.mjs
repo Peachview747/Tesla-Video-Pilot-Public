@@ -34,7 +34,7 @@ async function webVersion(webRoot) {
 // pages are served here and their requests go, behind the portal PIN, to AI
 // Room's local control API, which holds the admin rights. The Claude page
 // lives at /claude/; old /airoom/ links redirect there.
-const AIROOM_FILES = { "/claude/": "index.html", "/claude/index.html": "index.html", "/claude/app.js": "app.js", "/claude/markdown.js": "markdown.js", "/claude/style.css": "style.css" };
+const AIROOM_FILES = { "/claude/": "index.html", "/claude/index.html": "index.html", "/claude/app.js": "app.js", "/claude/markdown.js": "markdown.js", "/claude/speech.js": "speech.js", "/claude/style.css": "style.css" };
 const HEALTH_FILES = { "/health/": "health.html", "/health/health.js": "health.js", "/health/health.css": "health.css" };
 const BROWSE_FILES = { "/browse/": "browse.html", "/browse/browse.js": "browse.js", "/browse/browse.css": "browse.css" };
 const ROOM_ACTIONS = new Set(["state", "export", "send", "new", "refresh", "login", "stop", "voice", "speak", "hear", "live"]);
