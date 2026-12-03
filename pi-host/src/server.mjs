@@ -6,6 +6,7 @@ import { visitorKey, deviceName } from "./pin-lock.mjs";
 import { passCookie } from "./device-gate.mjs";
 import {QUALITIES, parseQuality} from "./quality.mjs";
 import { LIVE_LENGTH } from "./live-helper.mjs";
+import { youtubeCheckResult } from "./library.mjs";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml" };
 const ASSETS = new Set(["/", "/index.html", "/app.js", "/http-source.js", "/diagnostics.js", "/style.css", "/jsmpeg.min.js", "/apps-menu.js", "/apps-menu.css", "/pooh.png", "/kamilla-tile.jpg", "/claude-logo.svg"]);
@@ -214,7 +215,7 @@ export function createVideoPilotServer({ library, webRoot, decoderPath, port = 5
       if (url.pathname === "/api/status" && req.method === "GET") return send(res, 200, {
         webVersion: await webVersion(webRoot),
         hosting: true, publicAccess: true, authentication: "tunnel-key",
-        youtubeSearch: true, youtubeExplore: true, youtubeSignedIn: await library.signedIn(), tunnel: "connected",
+        youtubeSearch: true, youtubeExplore: true, youtubeSignedIn: await library.signedIn(), youtubeCheck: youtubeCheckResult(), tunnel: "connected",
         version, build: "Pi", activeStreams: 0, diagnosticsEnabled: true, diagnosticsEventCount: 0,
         ...library.statusView(),
       });

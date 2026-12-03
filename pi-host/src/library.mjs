@@ -738,12 +738,16 @@ function mapEntries(entries = []) {
   }));
 }
 
+let youtubeCheckNote = "";
+export const youtubeCheckResult = () => youtubeCheckNote;
 // Ask YouTube's home page with the saved cookies: a signed-in page says so.
 async function youtubeAcceptsCookies(text) {
+  // Send what a browser would send to www.youtube.com: only youtube.com cookies.
+  // Adding google.com cookies of the same names makes Google answer CookieMismatch.
   const header = text.split("\n")
     .filter(line => line && !line.startsWith("#"))
     .map(line => line.split("\t"))
-    .filter(f => f.length >= 7 && /(^|\.)(youtube|google)\.com$/.test(f[0].replace(/^\./, "")))
+    .filter(f => f.length >= 7 && /^(www\.|m\.)?youtube\.com$/.test(f[0].replace(/^\./, "")) && (f[2] === "/" || f[2] === ""))
     .map(f => `${f[5]}=${f[6]}`).join("; ");
   if (!header) return false;
   try {
@@ -751,6 +755,10 @@ async function youtubeAcceptsCookies(text) {
       headers: { cookie: header, "user-agent": "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36", "accept-language": "en-US,en;q=0.9" },
       signal: AbortSignal.timeout(15_000),
     });
-    return /"LOGGED_IN":\s*true/.test(await response.text());
-  } catch { return false; }
+    const page = await response.text();
+    const loggedIn = /"LOGGED_IN":\s*true/.test(page);
+    youtubeCheckNote = `HTTP ${response.status} at ${new URL(response.url).host}${new URL(response.url).pathname}; ` +
+      `${loggedIn ? "signed in" : /"LOGGED_IN":\s*false/.test(page) ? "YouTube says signed OUT" : "no sign-in marker on page"}; ${header.split("; ").length} cookies sent`;
+    return loggedIn;
+  } catch (error) { youtubeCheckNote = `check failed: ${error?.message || error}`; return false; }
 }
