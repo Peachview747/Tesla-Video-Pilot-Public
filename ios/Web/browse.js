@@ -21,7 +21,7 @@ function setState(status) {
   const on = status.active && status.state === 'open';
   $('state').textContent = status.active ? (on ? 'Open' : 'Starting…') : 'Off';
   $('start').hidden = status.active; $('stop').hidden = !status.active;
-  $('stage').hidden = !on; $('typing').hidden = !on;
+  $('stage').hidden = !on; $('typing').hidden = !on; $('scrollbar').hidden = !on;
   $('message').textContent = status.message || '';
 }
 async function refreshScreen() {
@@ -53,12 +53,59 @@ $('start').onclick = async () => {
   refreshStatus();
 };
 $('stop').onclick = async () => { try { setState(await call('/api/browse/stop', {})); } catch {} stopPolling(); };
-$('screen').addEventListener('click', event => {
+// Touch and mouse on the picture: a short tap clicks; a drag turns the wheel in
+// Firefox (finger up = page moves up). The picture takes the drag so the portal
+// page behind it never scrolls (touch-action: none in the CSS, plus preventDefault).
+const WHEEL_PX = 40;      // screen pixels of finger travel per wheel click
+const TAP_SLOP = 10;      // CSS pixels of movement still counted as a tap
+let drag = null, wheelPending = 0, wheelAt = null, wheelBusy = false;
+function toScreen(event) {
   const rect = $('screen').getBoundingClientRect();
-  const x = Math.round((event.clientX - rect.left) * SCREEN.width / rect.width);
-  const y = Math.round((event.clientY - rect.top) * SCREEN.height / rect.height);
-  send({type: 'click', x, y});
+  return {x: Math.round((event.clientX - rect.left) * SCREEN.width / rect.width),
+    y: Math.round((event.clientY - rect.top) * SCREEN.height / rect.height)};
+}
+async function flushWheel() {
+  if (wheelBusy || !wheelPending) return;
+  wheelBusy = true;
+  const clicks = Math.max(-20, Math.min(20, wheelPending)); wheelPending -= clicks;
+  try { await call('/api/browse/input', {type: 'scroll', x: wheelAt.x, y: wheelAt.y, clicks}); refreshScreen(); }
+  catch (error) { $('message').textContent = error.message; wheelPending = 0; }
+  wheelBusy = false;
+  if (wheelPending) flushWheel();
+}
+function scrollBy(clicks, at) {
+  wheelPending += clicks; wheelAt = at || {x: SCREEN.width / 2, y: SCREEN.height / 2};
+  flushWheel();
+}
+const stageEl = $('screen');
+stageEl.addEventListener('pointerdown', event => {
+  event.preventDefault();
+  stageEl.setPointerCapture?.(event.pointerId);
+  drag = {id: event.pointerId, startX: event.clientX, startY: event.clientY, lastY: event.clientY, moved: false, carry: 0};
 });
+stageEl.addEventListener('pointermove', event => {
+  if (!drag || event.pointerId !== drag.id) return;
+  event.preventDefault();
+  if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > TAP_SLOP) drag.moved = true;
+  if (!drag.moved) return;
+  const rect = stageEl.getBoundingClientRect();
+  drag.carry += (drag.lastY - event.clientY) * SCREEN.height / rect.height; // finger up = scroll down
+  drag.lastY = event.clientY;
+  const clicks = Math.trunc(drag.carry / WHEEL_PX);
+  if (clicks) { drag.carry -= clicks * WHEEL_PX; scrollBy(clicks, toScreen(event)); }
+});
+function endDrag(event, cancelled) {
+  if (!drag || event.pointerId !== drag.id) return;
+  event.preventDefault();
+  const finished = drag; drag = null;
+  if (!finished.moved && !cancelled) { const at = toScreen(event); send({type: 'click', x: at.x, y: at.y}); }
+}
+stageEl.addEventListener('pointerup', event => endDrag(event, false));
+stageEl.addEventListener('pointercancel', event => endDrag(event, true));
+stageEl.addEventListener('wheel', event => { event.preventDefault(); scrollBy(Math.sign(event.deltaY) * Math.max(1, Math.round(Math.abs(event.deltaY) / 100)), toScreen(event)); }, {passive: false});
+stageEl.addEventListener('contextmenu', event => event.preventDefault());
+$('scroll-up').onclick = () => scrollBy(-6);
+$('scroll-down').onclick = () => scrollBy(6);
 $('typing').onsubmit = event => {
   event.preventDefault();
   const value = $('text').value;

@@ -1,7 +1,10 @@
 .controls { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
 button { font: inherit; color: #242a30; background: #eef1ec; border: 1px solid #dfe4dd; border-radius: 10px; padding: 10px 16px; cursor: pointer; }
 button.danger { color: #a13f2c; }
-.stage { background: #000; border-radius: 12px; overflow: hidden; touch-action: manipulation; }
+.stage { background: #000; border-radius: 12px; overflow: hidden; touch-action: none; overscroll-behavior: contain; }
+.stage img { touch-action: none; }
+.scrollbar { display: flex; gap: 10px; margin-top: 10px; }
+.scrollbar button { flex: 1; min-height: 56px; font-size: 18px; font-weight: 600; touch-action: manipulation; }
 .stage img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-select: none; }
 .typing { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .typing input { flex: 1 1 220px; font: inherit; padding: 10px; border-radius: 10px; border: 1px solid #dfe4dd; min-width: 0; }

@@ -82,7 +82,7 @@ export class SignInSession {
     return readFile(this.shot);
   }
 
-  async input({ type, x, y, text, key }) {
+  async input({ type, x, y, text, key, clicks }) {
     if (!this.active) throw new Error("No sign-in is open.");
     if (type === "click") {
       const px = Math.round(Number(x)), py = Math.round(Number(y));
@@ -96,7 +96,12 @@ export class SignInSession {
       if (!KEYS.has(key)) throw new Error("That key is not available.");
       await this.exec(this.xdotool, ["key", key], this.env);
     } else if (type === "scroll") {
-      await this.exec(this.xdotool, ["click", Number(y) < 0 ? "4" : "5"], this.env);
+      // Wheel turns at the finger's position: clicks < 0 scrolls up, > 0 down.
+      const count = Math.min(20, Math.max(1, Math.abs(Math.round(Number(clicks))) || 1));
+      const up = (Number(clicks) || Number(y)) < 0;
+      const px = Math.round(Number(x)), py = Math.round(Number(clicks) ? Number(y) : NaN);
+      const move = px >= 0 && px < SCREEN.width && py >= 0 && py < SCREEN.height ? ["mousemove", String(px), String(py)] : [];
+      await this.exec(this.xdotool, [...move, "click", "--repeat", String(count), "--delay", "15", up ? "4" : "5"], this.env);
     } else throw new Error("Unknown input.");
     return { ok: true };
   }
