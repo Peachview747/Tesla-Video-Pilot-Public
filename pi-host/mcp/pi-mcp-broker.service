@@ -1,0 +1,18 @@
+[Unit]
+Description=Pi Control guard (root broker: runs and checks Claude Code jobs, keeps approvals)
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/opt /home /srv/pi-data
+ConditionPathExists=!/opt/pi-mcp/state/OFF
+
+[Service]
+ExecStart=/usr/bin/node /opt/pi-mcp/app/broker.mjs
+WorkingDirectory=/opt/pi-mcp
+Restart=always
+RestartSec=3
+# Commands it runs for jobs (deploys) must create normally readable files.
+UMask=0022
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,5 @@
+[Unit]
+Description=Pi Control jobs (Claude Code, sandboxed; kept off local service ports)
+
+[Slice]
+MemoryMax=3G

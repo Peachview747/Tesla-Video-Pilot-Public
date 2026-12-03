@@ -1,0 +1,3 @@
+#!/bin/bash
+# Inside a Pi Control job: systemctl (and reboot/shutdown) go through the Pi guard.
+exec /usr/bin/node /opt/pi-mcp/app/shim.mjs systemctl "$(basename "$0")" "$@"

@@ -1,0 +1,15 @@
+{
+ "permissions": {
+  "defaultMode": "dontAsk",
+  "allow": ["Bash", "Read", "Edit", "Write", "MultiEdit", "Glob", "Grep", "WebFetch", "WebSearch", "TodoWrite", "NotebookEdit"],
+  "deny": [],
+  "additionalDirectories": ["/"]
+ },
+ "hooks": {
+  "PreToolUse": [
+   { "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit", "hooks": [ { "type": "command", "command": "/usr/bin/node /opt/pi-mcp/app/guard.mjs", "timeout": 300 } ] }
+  ]
+ },
+ "cleanupPeriodDays": 60,
+ "includeCoAuthoredBy": true
+}

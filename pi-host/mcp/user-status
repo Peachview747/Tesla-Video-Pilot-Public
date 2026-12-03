@@ -1,0 +1,17 @@
+#!/bin/bash
+# Prints peachview's user-service health as JSON for pi_status (via sudo).
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+q() { systemctl --user is-active "$1" 2>/dev/null | head -1; }
+caddy=$(q pi-public-caddy.service); timer=$(q pi-backup.timer); rc=$(q claude-rc.service)
+exitts=$(systemctl --user show pi-backup.service -p ExecMainExitTimestamp --value 2>/dev/null)
+result=''; at=''
+if [[ -n $exitts ]]; then
+  at=$(date -d "$exitts" +%s 2>/dev/null)
+  result=$(systemctl --user show pi-backup.service -p Result --value 2>/dev/null)
+fi
+# After a reboot systemd forgets the last run; backup.sh rewrites this file each run.
+m=/home/peachview/raspberry-pi-video-pilot-full-backup/system/manifest.txt
+if [[ -z $at && -f $m ]]; then at=$(stat -c %Y "$m"); fi
+tok=''; [[ -s /opt/pi-mcp/secrets/claude-token ]] && tok=$(stat -c %Y /opt/pi-mcp/secrets/claude-token)
+printf '{"caddy":"%s","backupTimer":"%s","claudeRc":"%s","lastBackupResult":"%s","lastBackupAt":%s,"tokenSetAt":%s}\n' \
+  "$caddy" "$timer" "$rc" "$result" "${at:-null}" "${tok:-null}"

@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi Approvals</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f2ee;--card:#fff;--ink:#1c1c1e;--mute:#66666c;--line:#dcd8d0;--go:#1f6f43;--no:#9a2f22;--warn:#8a5a00;--code:#f0ede6}
+@media (prefers-color-scheme:dark){:root{--bg:#121214;--card:#1d1d21;--ink:#f1f1f3;--mute:#a3a3ab;--line:#33333a;--go:#3aa56a;--no:#ff7a62;--warn:#f0b54a;--code:#26262c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.45 system-ui,-apple-system,sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 0 16px}
+h1{font-size:24px;margin:0}
+a{color:inherit}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin:0 0 14px}
+.meta{color:var(--mute);font-size:15px;margin:0 0 8px}
+.risk{font-weight:600;margin:8px 0}
+.says{color:var(--mute);margin:6px 0}
+pre{background:var(--code);border-radius:10px;padding:12px;overflow:auto;max-height:340px;font:14px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word;margin:8px 0}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+input{font:inherit;font-size:22px;letter-spacing:.2em;padding:12px;border-radius:10px;border:1px solid var(--line);background:transparent;color:inherit;width:12ch}
+button{font:inherit;font-weight:600;padding:14px 22px;border-radius:12px;border:1px solid var(--line);background:transparent;color:inherit;min-width:120px;cursor:pointer}
+button.go{background:var(--go);border-color:var(--go);color:#fff}
+button.no{border-color:var(--no);color:var(--no)}
+.msg{margin:10px 0 0;font-weight:600}.msg.bad{color:var(--no)}.msg.ok{color:var(--go)}
+.empty{color:var(--mute)}
+.small{font-size:15px;color:var(--mute)}
+.tag{display:inline-block;font-size:14px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);margin-left:6px}
+#pin{display:none}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Pi Approvals</h1><a href="/" class="small">All apps</a></header>
+  <section id="pin" class="card">
+    <p>Enter the portal PIN to see approvals.</p>
+    <div class="row"><input id="pinIn" type="password" inputmode="numeric" autocomplete="off" aria-label="PIN"><button id="pinGo" class="go">Unlock</button></div>
+    <p id="pinMsg" class="msg bad"></p>
+  </section>
+  <section id="body">
+    <p class="small" id="intro">Things a Pi task wants to do that could cause real damage. Nothing here runs unless you approve it. Approving needs your approval code; it covers only the exact command shown, once, within 15 minutes.</p>
+    <div id="setup" class="card" style="display:none">
+      <p id="setupWhy" class="risk"></p>
+      <p class="small">Prove it is you with your Pi Control owner passphrase (the one you typed when you connected Claude to the Pi), then choose a short code (6 to 12 digits). After this, approving needs only the code.</p>
+      <div class="row" style="flex-direction:column;align-items:stretch">
+        <input id="pp" type="password" autocomplete="current-password" placeholder="Owner passphrase" style="width:100%;letter-spacing:normal">
+        <input id="c1" type="password" inputmode="numeric" autocomplete="new-password" placeholder="New code" style="width:100%">
+        <input id="c2" type="password" inputmode="numeric" autocomplete="new-password" placeholder="Same code again" style="width:100%">
+        <button id="setGo" class="go">Save code</button>
+      </div>
+      <p id="setMsg" class="msg"></p>
+    </div>
+    <div id="pending"></div>
+    <h2 style="font-size:19px;margin:22px 0 10px">Recent</h2>
+    <div id="recent"></div>
+    <p class="small" style="margin-top:20px"><a href="#" id="changeCode">Change the approval code</a></p>
+  </section>
+</main>
+<script>
+'use strict';
+let key = ''; try { key = sessionStorage.getItem('vp-device-key') || ''; } catch {}
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+const hdr = (extra = {}) => (key ? { ...extra, 'x-vp-device': key } : extra);
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const left = (ms) => { const m = Math.max(0, Math.round((ms - Date.now()) / 60000)); return m <= 1 ? 'about a minute' : `${m} minutes`; };
+
+async function pinStatus() {
+  const r = await fetch('/api/pin/status', { headers: hdr(), cache: 'no-store' });
+  return r.ok ? r.json() : { unlocked: false };
+}
+async function unlock() {
+  $('pinMsg').textContent = '';
+  const r = await fetch('/api/pin/unlock', { method: 'POST', headers: hdr({ 'content-type': 'application/json' }), body: JSON.stringify({ pin: $('pinIn').value }) });
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok || !b.key) { $('pinMsg').textContent = b.error || 'That PIN did not work.'; return; }
+  key = b.key; try { sessionStorage.setItem('vp-device-key', key); } catch {}
+  $('pin').style.display = 'none'; $('body').style.display = ''; load();
+}
+$('pinGo').onclick = unlock;
+$('pinIn').onkeydown = (e) => { if (e.key === 'Enter') unlock(); };
+
+function card(a, live, state) {
+  const c = el('div', 'card');
+  const when = live ? `expires at ${clock(a.expiresAt)} (in ${left(a.expiresAt)})` : `${a.status}${a.decidedBy ? ` by ${a.decidedBy.split(' ')[0]}` : ''}`;
+  c.append(el('p', 'meta', `Approval #${a.id} · task ${a.task} · ${when}`));
+  for (const it of a.items) {
+    c.append(el('p', 'risk', it.consequence));
+    if (it.jobSays) c.append(el('p', 'says', `The job says: ${it.jobSays}`));
+    c.append(el('pre', '', it.display));
+  }
+  if (live) {
+    const row = el('div', 'row');
+    const code = el('input'); code.type = 'password'; code.inputMode = 'numeric'; code.autocomplete = 'off'; code.placeholder = 'Code'; code.setAttribute('aria-label', 'Approval code');
+    const yes = el('button', 'go', 'Approve'); const no = el('button', 'no', 'Deny');
+    const msg = el('p', 'msg');
+    if (!state.codeSet) { code.disabled = true; yes.disabled = true; msg.textContent = 'Choose your approval code above first. You can still deny here.'; }
+    if (state.locked) { code.disabled = true; yes.disabled = true; msg.textContent = 'Approving here is locked after too many wrong codes. Set a new code above with your owner passphrase.'; msg.className = 'msg bad'; }
+    const decide = async (decision) => {
+      yes.disabled = no.disabled = true; msg.className = 'msg'; msg.textContent = 'Sending…';
+      const r = await fetch('/approvals/api/decide', { method: 'POST', headers: hdr({ 'content-type': 'application/json' }), body: JSON.stringify({ id: a.id, decision, code: code.value, seen: a.items.length }) });
+      const b = await r.json().catch(() => ({}));
+      if (r.ok && b.ok) { msg.className = 'msg ok'; msg.textContent = decision === 'approve' ? 'Approved. The task resumes by itself in a few seconds.' : 'Denied.'; setTimeout(load, 1500); }
+      else { msg.className = 'msg bad'; msg.textContent = b.error || 'That did not work.'; yes.disabled = !state.codeSet || state.locked; no.disabled = false; code.value = ''; }
+    };
+    yes.onclick = () => decide('approve'); no.onclick = () => decide('deny');
+    row.append(code, yes, no); c.append(row, msg);
+  }
+  return c;
+}
+async function load() {
+  const r = await fetch('/approvals/api/list', { headers: hdr(), cache: 'no-store' });
+  if (r.status === 401 || r.status === 403) { $('body').style.display = 'none'; $('pin').style.display = 'block'; return; }
+  const s = await r.json();
+  const needSetup = !s.codeSet || s.locked || showSetup;
+  $('setup').style.display = needSetup ? 'block' : 'none';
+  $('setupWhy').textContent = s.passLocked ? 'Setting the code here is locked after too many wrong passphrases. Unlock on the Pi: sudo pi-mcp unlock-approvals' : !s.codeSet ? 'Choose your approval code first.' : s.locked ? 'Too many wrong codes. Choose a new code.' : 'Change your approval code.';
+  const pend = s.list.filter((a) => a.status === 'pending'); const rest = s.list.filter((a) => a.status !== 'pending').slice(0, 12);
+  $('pending').replaceChildren(...(pend.length ? pend.map((a) => card(a, true, s)) : [el('p', 'card empty', 'Nothing is waiting for approval.')]));
+  $('recent').replaceChildren(...(rest.length ? rest.map((a) => card(a, false, s)) : [el('p', 'empty', 'None yet.')]));
+}
+let showSetup = false;
+$('changeCode').onclick = (e) => { e.preventDefault(); showSetup = true; load(); $('pp').focus(); };
+$('setGo').onclick = async () => {
+  const m = $('setMsg'); m.className = 'msg';
+  if (!/^\d{6,12}$/.test($('c1').value)) { m.className = 'msg bad'; m.textContent = 'Use 6 to 12 digits.'; return; }
+  if ($('c1').value !== $('c2').value) { m.className = 'msg bad'; m.textContent = 'The two codes do not match.'; return; }
+  m.textContent = 'Saving…'; $('setGo').disabled = true;
+  const r = await fetch('/approvals/api/set-code', { method: 'POST', headers: hdr({ 'content-type': 'application/json' }), body: JSON.stringify({ passphrase: $('pp').value, code: $('c1').value }) });
+  const b = await r.json().catch(() => ({}));
+  $('setGo').disabled = false; $('pp').value = ''; $('c1').value = ''; $('c2').value = '';
+  if (r.ok && b.ok) { m.className = 'msg ok'; m.textContent = 'Saved. Use this code to approve.'; showSetup = false; setTimeout(load, 1200); }
+  else { m.className = 'msg bad'; m.textContent = b.error || 'That did not work.'; }
+};
+(async () => {
+  const st = await pinStatus();
+  if (!st.unlocked) { $('body').style.display = 'none'; $('pin').style.display = 'block'; $('pinIn').focus(); return; }
+  load(); setInterval(() => { if (!document.querySelector('input:focus')) load(); }, 10000);
+})();
+</script>
+</body>
+</html>

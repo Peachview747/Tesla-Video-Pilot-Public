@@ -1,0 +1,77 @@
+#!/bin/bash
+# Runs one Claude Code job for Pi Control. Started by the broker with
+# systemd-run as peachview in pi-mcp-jobs.slice (time limit, memory limit,
+# no new privileges). The request arrives on stdin.
+# Usage: run-job <task> <segment> new|resume <session-uuid>
+#
+# Claude Code runs inside a bubblewrap sandbox:
+#  - the whole home folder is hidden except the app repos, ~/pi-tasks, caches,
+#    and read-only copies of the Claude binary, memory notes and git identity;
+#  - secrets, /srv/pi-data, the backup repo's writable copy, the system and
+#    desktop buses, and the connector's own files are hidden or read-only;
+#  - sudo, systemctl, gh and network git are wrappers that ask the Pi guard;
+#  - real privilege is impossible (no new privileges), and the kernel firewall
+#    keeps jobs off the Pi's local service ports.
+# It prints Claude Code's JSON result.
+set -uo pipefail
+umask 077
+id=${1:-} seg=${2:-} mode=${3:-} sid=${4:-}
+[[ $id =~ ^[0-9]{1,8}$ && $seg =~ ^[0-9]{1,4}$ && ( $mode == new || $mode == resume ) && $sid =~ ^[0-9a-f-]{36}$ ]] || { echo 'bad arguments' >&2; exit 2; }
+H=/home/peachview APP=/opt/pi-mcp/app
+WORK=$H/pi-tasks RUN=$H/pi-tasks/.run CFG=$H/pi-tasks/.claude-home
+mkdir -p "$RUN" "$CFG" "$WORK/notes" "$WORK/tmp"
+TOKEN=/opt/pi-mcp/secrets/claude-token
+if [[ ! -s $TOKEN ]]; then
+  echo '{"type":"result","is_error":true,"subtype":"error_during_execution","errors":["No Claude Code job token is set on the Pi. The owner needs to run: sudo pi-mcp set-claude-token"]}'
+  exit 3
+fi
+tag=$id-$seg
+cat > "$RUN/$tag.prompt"
+args=(-p --output-format json --permission-mode dontAsk --setting-sources ""
+  --settings "$APP/job-settings.json" --append-system-prompt-file "$APP/job-prompt.md"
+  --strict-mcp-config --max-turns 150)
+if [[ $mode == resume && -f $CFG/projects/-home-peachview-pi-tasks/$sid.jsonl ]]; then
+  args+=(--resume "$sid")
+else
+  [[ $mode == resume ]] && sid=$(</proc/sys/kernel/random/uuid)
+  args+=(--session-id "$sid")
+fi
+
+b=(--die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net
+  --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp
+  --tmpfs /home --tmpfs /srv/pi-data --tmpfs /media --tmpfs /run/user
+  --tmpfs /run/pi-mcp --bind /run/pi-mcp/job.sock /run/pi-mcp/job.sock --bind /run/pi-mcp/proxy.sock /run/pi-mcp/proxy.sock
+  --tmpfs /opt/pi-mcp/secrets)
+for d in /opt/pi-mcp/state /opt/pi-mcp/broker /opt/pi-public/certs /opt/pi-public/acme /opt/pi-public/caddy-data; do [[ -d $d ]] && b+=(--tmpfs "$d"); done
+[[ -e /dev/vcio_gencmd ]] && b+=(--dev-bind /dev/vcio_gencmd /dev/vcio_gencmd)   # vcgencmd (temperature, throttling)
+for f in /run/dbus/system_bus_socket /opt/pi-public/duckdns.env; do [[ -e $f ]] && b+=(--ro-bind /dev/null "$f"); done
+b+=(--bind "$WORK" "$WORK" --tmpfs "$RUN" --bind "$H/.cache" "$H/.cache" --bind "$H/.npm" "$H/.npm")
+for repo in "$H/Tesla-Video-Pilot-Public" "$H/Three-Way-Chat-Public" "$H"/private/*; do
+  [[ -d $repo/.git ]] || continue
+  b+=(--bind "$repo" "$repo")
+  [[ -d $repo/.git/hooks ]] && b+=(--ro-bind "$repo/.git/hooks" "$repo/.git/hooks")
+  [[ -f $repo/.git/config ]] && b+=(--ro-bind "$repo/.git/config" "$repo/.git/config")
+done
+[[ -d $H/private/Three-Way-Chat-App-Data/pi-setup ]] && b+=(--tmpfs "$H/private/Three-Way-Chat-App-Data/pi-setup")
+for p in .bashrc .profile .local/bin .local/share/claude .local/lib/video-pilot raspberry-pi-video-pilot-full-backup .claude/projects/-home-peachview/memory .claude/CLAUDE.md .gitconfig; do
+  [[ -e $H/$p ]] && b+=(--ro-bind "$H/$p" "$H/$p")
+done
+for s in sudo systemctl gh git; do b+=(--ro-bind "$APP/shims/$s" "/usr/bin/$s"); done
+b+=(--chdir "$WORK" --clearenv --setenv HOME "$H" --setenv USER peachview --setenv LOGNAME peachview --setenv SHELL /bin/bash
+  --setenv PATH "$H/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" --setenv LANG C.UTF-8 --setenv TMPDIR /tmp
+  --setenv CLAUDE_CONFIG_DIR "$CFG" --setenv PI_MCP_JOB "$id" --setenv DISABLE_AUTOUPDATER 1
+  --setenv CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR 3
+  --setenv HTTPS_PROXY http://127.0.0.1:3128 --setenv HTTP_PROXY http://127.0.0.1:3128 --setenv https_proxy http://127.0.0.1:3128
+  --setenv http_proxy http://127.0.0.1:3128 --setenv NO_PROXY localhost,127.0.0.1,::1 --setenv no_proxy localhost,127.0.0.1,::1)
+
+rm -f "$RUN/$tag.out" "$RUN/$tag.err"
+# The job itself creates files with normal permissions (deploys must stay readable).
+umask 022
+# Inside: start the internet forwarder (without the token pipe), then Claude Code.
+bwrap "${b[@]}" -- /bin/sh -c '/usr/bin/node /opt/pi-mcp/app/netfwd.mjs 3<&- & sleep 0.3; exec "$@"' sh "$H/.local/bin/claude" "${args[@]}" < "$RUN/$tag.prompt" > "$RUN/$tag.out" 2> "$RUN/$tag.err" 3< <(cat "$TOKEN")
+code=$?
+rm -f "$RUN/$tag.prompt"
+cat "$RUN/$tag.out"
+tail -c 4000 "$RUN/$tag.err" >&2
+ls -1t "$RUN"/*.out 2>/dev/null | tail -n +41 | while read -r f; do rm -f "$f" "${f%.out}.err"; done
+exit "$code"

@@ -1,0 +1,15 @@
+#!/bin/bash
+# Inside a Pi Control job: git commands that talk to GitHub go through the Pi guard
+# (which has the login); everything else is plain git.
+sub=''; a=("$@"); i=0
+while [ $i -lt ${#a[@]} ]; do
+  case "${a[$i]}" in
+    -C|-c|--git-dir|--work-tree|--namespace|--config-env) i=$((i+2)) ;;
+    -*) i=$((i+1)) ;;
+    *) sub=${a[$i]}; break ;;
+  esac
+done
+case "$sub" in
+  push|pull|fetch|clone|ls-remote) exec /usr/bin/node /opt/pi-mcp/app/shim.mjs git git "$@" ;;
+  *) exec /usr/lib/git-core/git "$@" ;;
+esac

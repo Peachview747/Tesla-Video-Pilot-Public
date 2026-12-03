@@ -1,0 +1,25 @@
+[Unit]
+Description=Pi Control connector (MCP server for the Claude app)
+After=network-online.target pi-mcp-broker.service
+Wants=network-online.target pi-mcp-broker.service
+RequiresMountsFor=/opt /home
+# "sudo pi-mcp off" creates this file: the service stays off, even after a reboot.
+ConditionPathExists=!/opt/pi-mcp/state/OFF
+
+[Service]
+User=pi-mcp
+Group=pi-mcp
+SupplementaryGroups=video
+WorkingDirectory=/opt/pi-mcp
+Environment=PI_MCP_PORT=5030
+Environment=PI_MCP_PUBLIC_URL=https://videopilot.duckdns.org
+Environment=PI_MCP_STATE=/opt/pi-mcp/state
+ExecStart=/usr/bin/node /opt/pi-mcp/app/server.mjs
+Restart=always
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=30
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
