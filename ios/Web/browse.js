@@ -21,7 +21,7 @@ function setState(status) {
   const on = status.active && status.state === 'open';
   $('state').textContent = status.active ? (on ? 'Open' : 'Starting…') : 'Off';
   $('start').hidden = status.active; $('stop').hidden = !status.active;
-  $('stage').hidden = !on; $('typing').hidden = !on; $('scrollbar').hidden = !on;
+  $('work').hidden = !on; document.body.classList.toggle('live', status.active);
   $('message').textContent = status.message || '';
 }
 async function refreshScreen() {
@@ -60,9 +60,12 @@ const WHEEL_PX = 40;      // screen pixels of finger travel per wheel click
 const TAP_SLOP = 10;      // CSS pixels of movement still counted as a tap
 let drag = null, wheelPending = 0, wheelAt = null, wheelBusy = false;
 function toScreen(event) {
+  // The picture is letterboxed (object-fit: contain), so map from the drawn area.
   const rect = $('screen').getBoundingClientRect();
-  return {x: Math.round((event.clientX - rect.left) * SCREEN.width / rect.width),
-    y: Math.round((event.clientY - rect.top) * SCREEN.height / rect.height)};
+  const scale = Math.min(rect.width / SCREEN.width, rect.height / SCREEN.height);
+  const left = rect.left + (rect.width - SCREEN.width * scale) / 2, top = rect.top + (rect.height - SCREEN.height * scale) / 2;
+  const clamp = (v, max) => Math.max(0, Math.min(max - 1, v));
+  return {x: clamp(Math.round((event.clientX - left) / scale), SCREEN.width), y: clamp(Math.round((event.clientY - top) / scale), SCREEN.height)};
 }
 async function flushWheel() {
   if (wheelBusy || !wheelPending) return;
@@ -77,7 +80,7 @@ function scrollBy(clicks, at) {
   wheelPending += clicks; wheelAt = at || {x: SCREEN.width / 2, y: SCREEN.height / 2};
   flushWheel();
 }
-const stageEl = $('screen');
+const stageEl = $('stage');  // the whole black area takes the touch, not just the picture
 stageEl.addEventListener('pointerdown', event => {
   event.preventDefault();
   stageEl.setPointerCapture?.(event.pointerId);
@@ -89,7 +92,8 @@ stageEl.addEventListener('pointermove', event => {
   if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > TAP_SLOP) drag.moved = true;
   if (!drag.moved) return;
   const rect = stageEl.getBoundingClientRect();
-  drag.carry += (drag.lastY - event.clientY) * SCREEN.height / rect.height; // finger up = scroll down
+  const scale = Math.min(rect.width / SCREEN.width, rect.height / SCREEN.height) || 1;
+  drag.carry += (drag.lastY - event.clientY) / scale; // finger up = scroll down
   drag.lastY = event.clientY;
   const clicks = Math.trunc(drag.carry / WHEEL_PX);
   if (clicks) { drag.carry -= clicks * WHEEL_PX; scrollBy(clicks, toScreen(event)); }
@@ -103,6 +107,7 @@ function endDrag(event, cancelled) {
 stageEl.addEventListener('pointerup', event => endDrag(event, false));
 stageEl.addEventListener('pointercancel', event => endDrag(event, true));
 stageEl.addEventListener('wheel', event => { event.preventDefault(); scrollBy(Math.sign(event.deltaY) * Math.max(1, Math.round(Math.abs(event.deltaY) / 100)), toScreen(event)); }, {passive: false});
+for (const name of ['touchstart', 'touchmove']) stageEl.addEventListener(name, event => event.preventDefault(), {passive: false});
 stageEl.addEventListener('contextmenu', event => event.preventDefault());
 $('scroll-up').onclick = () => scrollBy(-6);
 $('scroll-down').onclick = () => scrollBy(6);
