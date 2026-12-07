@@ -7,6 +7,7 @@ import { PiTunnel } from "./tunnel.mjs";
 import { PinLock } from "./pin-lock.mjs";
 import { DeviceGate } from "./device-gate.mjs";
 import { NanitCam } from "./nanit.mjs";
+import { XboxRemote } from "./xbox.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
@@ -24,11 +25,12 @@ const library = await new Library({
 const pinLock = await new PinLock({ dataDir }).load();
 const gate = await new DeviceGate({ dataDir }).load();
 const nanit = await new NanitCam({ dataDir }).load();
+const xbox = await new XboxRemote({ dataDir }).load();
 // Shared with AI Room's local control API (portal AI Room and Pi Health).
 const controlKey = await readFile(process.env.PI_CONTROL_KEY || "/opt/pi-control/key", "utf8").then(text => text.trim() || null, () => null);
 let tunnel = null;
 const http = createVideoPilotServer({ library, webRoot: path.resolve(root, "ios/Web"),
-  decoderPath: path.resolve(root, "app/client/public/jsmpeg.min.js"), port, version: "0.1.40-pi", pinLock, gate, nanit,
+  decoderPath: path.resolve(root, "app/client/public/jsmpeg.min.js"), port, version: "0.1.40-pi", pinLock, gate, nanit, xbox,
   controlKey, airoomWeb: process.env.AIROOM_WEB || "/opt/ai-room/web", tunnelConnected: () => tunnel?.connected() ?? null,
   // The HTTPS front (Caddy) forwards here; always treated as outside.
   publicPort: process.env.VIDEO_PILOT_PUBLIC_PORT === "off" ? null : Number(process.env.VIDEO_PILOT_PUBLIC_PORT || 5101) });

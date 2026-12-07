@@ -38,6 +38,7 @@ async function webVersion(webRoot) {
 const AIROOM_FILES = { "/claude/": "index.html", "/claude/index.html": "index.html", "/claude/app.js": "app.js", "/claude/markdown.js": "markdown.js", "/claude/speech.js": "speech.js", "/claude/style.css": "style.css" };
 const HEALTH_FILES = { "/health/": "health.html", "/health/health.js": "health.js", "/health/health.css": "health.css" };
 const BROWSE_FILES = { "/browse/": "browse.html", "/browse/browse.js": "browse.js", "/browse/browse.css": "browse.css" };
+const XBOX_FILES = { "/xbox/": "xbox.html", "/xbox/xbox.js": "xbox.js", "/xbox/xbox.css": "xbox.css" };
 const ROOM_ACTIONS = new Set(["state", "export", "send", "new", "refresh", "login", "stop", "voice", "speak", "hear", "live"]);
 const PAGE_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" };
 const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob: data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'";
@@ -59,7 +60,7 @@ a{display:inline-block;margin-top:16px;padding:12px 20px;border-radius:12px;back
 export function createVideoPilotServer({ library, webRoot, decoderPath, port = 5001, host = "127.0.0.1", version = "Pi",
   signinURL = "http://127.0.0.1:5002", browseURL = "http://127.0.0.1:5004", liveURL = "http://127.0.0.1:5003", pinLock = null,
   controlURL = "http://127.0.0.1:5020", controlKey = null, airoomWeb = null, tunnelConnected = () => null,
-  publicPort = null, gate = null, nanit = null }) {
+  publicPort = null, gate = null, nanit = null, xbox = null }) {
   // publicPort: a second listener for the HTTPS front (Caddy) on the internet
   // side. Everything arriving on it counts as outside, whatever headers it carries.
   let publicActual = null;
@@ -92,9 +93,9 @@ export function createVideoPilotServer({ library, webRoot, decoderPath, port = 5
       if (!["GET", "POST"].includes(req.method)) return send(res, 405, { error: "Method not allowed." });
       if (req.method === "GET" && (url.pathname === "/airoom" || url.pathname.startsWith("/airoom/")))
         return send(res, 301, "", "text/plain", { location: "/claude/" });
-      if (req.method === "GET" && (AIROOM_FILES[url.pathname] || HEALTH_FILES[url.pathname] || BROWSE_FILES[url.pathname] || url.pathname === "/claude" || url.pathname === "/health" || url.pathname === "/browse")) {
-        if (url.pathname === "/claude" || url.pathname === "/health" || url.pathname === "/browse") return send(res, 301, "", "text/plain", { location: url.pathname + "/" });
-        const name = AIROOM_FILES[url.pathname] || HEALTH_FILES[url.pathname] || BROWSE_FILES[url.pathname];
+      if (req.method === "GET" && (AIROOM_FILES[url.pathname] || HEALTH_FILES[url.pathname] || BROWSE_FILES[url.pathname] || XBOX_FILES[url.pathname] || url.pathname === "/claude" || url.pathname === "/health" || url.pathname === "/browse" || url.pathname === "/xbox")) {
+        if (url.pathname === "/claude" || url.pathname === "/health" || url.pathname === "/browse" || url.pathname === "/xbox") return send(res, 301, "", "text/plain", { location: url.pathname + "/" });
+        const name = AIROOM_FILES[url.pathname] || HEALTH_FILES[url.pathname] || BROWSE_FILES[url.pathname] || XBOX_FILES[url.pathname];
         const dir = AIROOM_FILES[url.pathname] ? airoomWeb : webRoot;
         if (!dir) return send(res, 404, { error: "Claude is not installed for the portal." });
         let data = await readFile(path.join(dir, name));
@@ -329,6 +330,18 @@ export function createVideoPilotServer({ library, webRoot, decoderPath, port = 5
         } catch {}
         res.destroy();
         return;
+      }
+      // Play Xbox (Xbox Remote Play); see xbox.mjs. Behind the PIN lock above.
+      // The video never passes through here; these are sign-in and set-up calls only.
+      const xboxRoute = url.pathname.match(/^\/api\/xbox\/(status|settings|login|login\/poll|signout|consoles|session|session\/(?:sdp|ice|keepalive|stop))$/);
+      if (xboxRoute && xbox) {
+        const name = xboxRoute[1], post = !["status", "consoles"].includes(name) && !(name === "settings" && req.method === "GET");
+        if (post !== (req.method === "POST")) return send(res, 405, { error: "Method not allowed." });
+        try {
+          if (name === "status") return send(res, 200, xbox.status());
+          if (name === "settings") return send(res, 200, req.method === "GET" ? xbox.settings : await xbox.saveSettings(await bodyJSON(req, 1024)));
+          return xbox.notReady();
+        } catch (error) { return send(res, error.status || 400, { error: String(error.message || error) }); }
       }
       // Kamilla Cam (the Nanit camera); see nanit.mjs.
       const cam = url.pathname.match(/^\/api\/nanit\/(status|login|verify|signout|stop|stream\.ts)$/);

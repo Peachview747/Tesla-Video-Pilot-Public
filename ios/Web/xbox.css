@@ -1,0 +1,7 @@
+body { margin: 0; font: 18px/1.5 system-ui, sans-serif; background: #0b0f0c; color: #e8ecee; }
+.bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #0e2a14; }
+.bar h1 { flex: 1; margin: 0; font-size: 22px; color: #6fdc6f; }
+main { padding: 16px; }
+.muted { color: #9aa7a0; }
+.stage { background: #000; }
+.stage video { width: 100%; height: auto; display: block; }
