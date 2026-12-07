@@ -95,6 +95,29 @@ CGNAT cellular, and Microsoft's service does not relay home-stream media. The
 Pi must not relay either. So Phase 2 must test this first; a fallback is a TURN
 server we run (relay, not re-encode, but traffic would pass it).
 
+## Phase 2 (built on this branch, not deployed)
+- `pi-host/src/xbox.mjs`: device-code sign-in (xal-node), 0600 token file
+  `/var/lib/video-pilot/xbox-tokens.json`, serialized token refresh (refresh tokens rotate),
+  console list from `GET /v6/servers/home` (power state), wake via xbox-webapi `powerOn`,
+  session routes: play, state (the Pi does the console "connect" sign-in itself), sdp, ice,
+  keepalive, stop. The Pi stops a session if the page is silent for 90 s. Hosts must end in
+  `.xboxlive.com`; session and console ids are validated; error text never includes tokens.
+- `ios/Web/xbox/player.js`: Greenlight player bundle (built from `pi-host/xbox-player/`, MIT
+  notice in `/xbox/LICENSE.greenlight`), with bitrate cap (SDP `b=AS`), jitter buffer target,
+  and a `<video>` fallback when WebGPU is missing. Gamepad API → Xbox input channel is the
+  Greenlight gamepad code (input v9).
+- Page `/xbox/`: sign-in code, consoles (Wake / Play), settings, stats overlay (bitrate, RTT,
+  loss, dropped frames, fps, jitter), Stop.
+- All `/api/xbox/*` are behind the PIN lock; Caddy unchanged. No websockets are used.
+- `pi-host/try-xbox-branch.sh` runs the branch on 127.0.0.1:5611 with its own data folder for
+  trials over an SSH tunnel.
+- Deploy step for later: `npm install --omit=dev` in `/opt/video-pilot/pi-host`, rsync
+  `ios/Web` and `pi-host/src`, restart. Not done.
+
+Untested without a real console: the whole Microsoft/Xbox exchange (tests use fakes), WebRTC
+connection, gamepad input, the 1080p/bitrate/jitter effects, and the Tesla browser (WebGPU,
+`jitterBufferTarget`, Gamepad API there).
+
 ## Phase 1 (this branch)
 Tile in the portal and Apps menu, `/xbox/` placeholder page, `/api/xbox/*` routes
 (status/settings live, rest 501), settings validation and persistence, tests

@@ -1,7 +1,25 @@
 body { margin: 0; font: 18px/1.5 system-ui, sans-serif; background: #0b0f0c; color: #e8ecee; }
 .bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #0e2a14; }
 .bar h1 { flex: 1; margin: 0; font-size: 22px; color: #6fdc6f; }
-main { padding: 16px; }
+main { padding: 16px; max-width: 900px; margin: 0 auto; }
+h2 { font-size: 20px; color: #6fdc6f; margin: 24px 0 8px; }
 .muted { color: #9aa7a0; }
-.stage { background: #000; }
-.stage video { width: 100%; height: auto; display: block; }
+.controls { display: flex; gap: 12px; align-items: center; margin: 12px 0; flex-wrap: wrap; }
+button { font: inherit; font-weight: 700; padding: 12px 20px; border: 0; border-radius: 12px; background: #4cc38a; color: #0b1210; cursor: pointer; }
+button.secondary { background: #25302a; color: #e8ecee; }
+button.danger { background: #7a2b2b; color: #fff; }
+button:disabled { opacity: .5; }
+.code { font: 700 52px ui-monospace, monospace; letter-spacing: .15em; background: #16201a; padding: 16px; border-radius: 12px; text-align: center; }
+.consoles { display: grid; gap: 12px; }
+.console { display: flex; align-items: center; gap: 12px; background: #16201a; padding: 14px 16px; border-radius: 12px; flex-wrap: wrap; }
+.console .name { flex: 1; font-weight: 700; min-width: 160px; }
+.console .power { color: #9aa7a0; min-width: 120px; }
+.settings { display: grid; gap: 12px; }
+.settings label { display: grid; gap: 4px; }
+.settings select, .settings input { font: inherit; padding: 10px; border-radius: 8px; border: 1px solid #355; background: #101713; color: #e8ecee; }
+.stage { position: fixed; inset: 0; background: #000; z-index: 50; }
+#playerContainer { position: absolute; inset: 0; }
+#playerContainer video, #playerContainer canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+.floating { position: absolute; top: 10px; right: 10px; display: flex; gap: 8px; opacity: .85; z-index: 3; }
+.stats { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,.7); color: #9f9; padding: 8px 12px; border-radius: 8px; font: 15px/1.5 ui-monospace, monospace; white-space: pre; z-index: 3; }
+.status-line { position: absolute; left: 0; right: 0; bottom: 20px; text-align: center; color: #cfe; font-size: 20px; z-index: 2; pointer-events: none; }

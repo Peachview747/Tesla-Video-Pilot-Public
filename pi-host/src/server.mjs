@@ -8,7 +8,7 @@ import {QUALITIES, parseQuality} from "./quality.mjs";
 import { LIVE_LENGTH } from "./live-helper.mjs";
 import { youtubeCheckResult } from "./library.mjs";
 
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".greenlight": "text/plain; charset=utf-8" };
 const ASSETS = new Set(["/", "/index.html", "/app.js", "/http-source.js", "/diagnostics.js", "/style.css", "/jsmpeg.min.js", "/apps-menu.js", "/apps-menu.css", "/pooh.png", "/kamilla-tile.jpg", "/claude-logo.svg"]);
 
 function send(res, status, body, type = "application/json; charset=utf-8", headers = {}) {
@@ -38,7 +38,7 @@ async function webVersion(webRoot) {
 const AIROOM_FILES = { "/claude/": "index.html", "/claude/index.html": "index.html", "/claude/app.js": "app.js", "/claude/markdown.js": "markdown.js", "/claude/speech.js": "speech.js", "/claude/style.css": "style.css" };
 const HEALTH_FILES = { "/health/": "health.html", "/health/health.js": "health.js", "/health/health.css": "health.css" };
 const BROWSE_FILES = { "/browse/": "browse.html", "/browse/browse.js": "browse.js", "/browse/browse.css": "browse.css" };
-const XBOX_FILES = { "/xbox/": "xbox.html", "/xbox/xbox.js": "xbox.js", "/xbox/xbox.css": "xbox.css" };
+const XBOX_FILES = { "/xbox/": "xbox.html", "/xbox/xbox.js": "xbox.js", "/xbox/xbox.css": "xbox.css", "/xbox/player.js": "xbox/player.js", "/xbox/LICENSE.greenlight": "xbox/LICENSE.greenlight" };
 const ROOM_ACTIONS = new Set(["state", "export", "send", "new", "refresh", "login", "stop", "voice", "speak", "hear", "live"]);
 const PAGE_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" };
 const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob: data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'";
@@ -333,14 +333,27 @@ export function createVideoPilotServer({ library, webRoot, decoderPath, port = 5
       }
       // Play Xbox (Xbox Remote Play); see xbox.mjs. Behind the PIN lock above.
       // The video never passes through here; these are sign-in and set-up calls only.
-      const xboxRoute = url.pathname.match(/^\/api\/xbox\/(status|settings|login|login\/poll|signout|consoles|session|session\/(?:sdp|ice|keepalive|stop))$/);
+      const xboxRoute = url.pathname.match(/^\/api\/xbox\/(status|settings|login|signout|consoles|wake|session|session\/(?:state|sdp|ice|keepalive|stop))$/);
       if (xboxRoute && xbox) {
-        const name = xboxRoute[1], post = !["status", "consoles"].includes(name) && !(name === "settings" && req.method === "GET");
+        const name = xboxRoute[1];
+        const reads = ["status", "consoles", "session/state"];
+        const post = !(reads.includes(name) || (name === "settings" && req.method === "GET"));
         if (post !== (req.method === "POST")) return send(res, 405, { error: "Method not allowed." });
         try {
           if (name === "status") return send(res, 200, xbox.status());
-          if (name === "settings") return send(res, 200, req.method === "GET" ? xbox.settings : await xbox.saveSettings(await bodyJSON(req, 1024)));
-          return xbox.notReady();
+          if (name === "consoles") return send(res, 200, { consoles: await xbox.consoles() });
+          if (name === "session/state") return send(res, 200, await xbox.sessionState());
+          if (name === "settings" && req.method === "GET") return send(res, 200, xbox.settings);
+          const body = await bodyJSON(req, name === "session/sdp" ? 70_000 : name === "session/ice" ? 300_000 : 2048);
+          if (name === "settings") return send(res, 200, await xbox.saveSettings(body));
+          if (name === "login") return send(res, 200, await xbox.loginStart());
+          if (name === "signout") return send(res, 200, await xbox.signOut());
+          if (name === "wake") return send(res, 200, await xbox.wake(body.id));
+          if (name === "session") return send(res, 200, await xbox.startSession(body.consoleId));
+          if (name === "session/sdp") return send(res, 200, await xbox.sdp(body.sdp));
+          if (name === "session/ice") return send(res, 200, await xbox.ice(body.candidates));
+          if (name === "session/keepalive") return send(res, 200, await xbox.keepalive());
+          return send(res, 200, await xbox.stopSession());
         } catch (error) { return send(res, error.status || 400, { error: String(error.message || error) }); }
       }
       // Kamilla Cam (the Nanit camera); see nanit.mjs.

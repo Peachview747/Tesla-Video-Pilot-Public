@@ -1,0 +1,8 @@
+{
+  "name": "video-pilot-xbox-player",
+  "private": true,
+  "type": "module",
+  "description": "Build-time only: bundles the vendored Greenlight player (MIT) into ../../ios/Web/xbox/player.js",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": { "esbuild": "0.25.12", "uuid": "11.1.0" }
+}

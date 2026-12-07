@@ -38,7 +38,7 @@ await http.start();
 library.drain();
 library.warmQualities();
 if (secret) tunnel = new PiTunnel({ publicURL, secret, localURL: `http://127.0.0.1:${port}` });
-const shutdown = async () => { tunnel?.stop(); nanit.stop(); await http.stop(); process.exit(0); };
+const shutdown = async () => { tunnel?.stop(); nanit.stop(); await xbox.stopSession().catch(() => {}); xbox.stop(); await http.stop(); process.exit(0); };
 process.on("SIGTERM", shutdown); process.on("SIGINT", shutdown);
 console.log(`Video Pilot Pi host listening on 127.0.0.1:${port}${tunnel ? "" : " (no Cloudflare tunnel)"}`);
 if (tunnel) await tunnel.run();

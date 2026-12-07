@@ -1,10 +1,42 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Play Xbox</title>
-<link rel="stylesheet" href="/xbox/xbox.css"><link rel="stylesheet" href="/apps-menu.css"><script src="/apps-menu.js" defer></script><script src="/xbox/xbox.js" defer></script></head>
+<link rel="stylesheet" href="/xbox/xbox.css"><link rel="stylesheet" href="/apps-menu.css"><script src="/apps-menu.js" defer></script><script src="/xbox/player.js" defer></script><script src="/xbox/xbox.js" defer></script></head>
 <body>
-<header class="bar"><span data-apps-menu></span><h1>Play Xbox</h1><span id="state" class="muted">Checking…</span></header>
-<main>
-  <p id="message" class="muted">Xbox Remote Play is not built yet. This page is an empty placeholder.</p>
-  <div id="stage" class="stage" hidden><video id="screen" autoplay playsinline muted></video></div>
+<header class="bar" id="bar"><span data-apps-menu></span><h1>Play Xbox</h1><span id="state" class="muted">Checking…</span></header>
+<main id="menu">
+  <p id="message" class="muted"></p>
+
+  <section id="signin" hidden>
+    <p>Sign in once with your Microsoft account (the one on the Xbox). The Pi keeps the sign-in and renews it by itself.</p>
+    <div class="controls"><button id="login" type="button">Sign in to Microsoft</button></div>
+    <div id="code-box" hidden>
+      <p>On your phone, open <b id="login-url"></b> and enter this code:</p>
+      <div id="login-code" class="code"></div>
+      <p class="muted" id="login-wait"></p>
+    </div>
+  </section>
+
+  <section id="consoles-box" hidden>
+    <h2>Your Xbox</h2>
+    <div id="consoles" class="consoles"></div>
+    <div class="controls"><button id="refresh" type="button" class="secondary">Refresh</button></div>
+
+    <h2>Settings</h2>
+    <form id="settings" class="settings">
+      <label>Resolution <select id="resolution"><option value="1080">1080p</option><option value="720">720p</option></select></label>
+      <label>Bitrate cap (kbps) <input id="bitrate" type="number" min="2000" max="40000" step="500"></label>
+      <label id="jitter-row">Jitter buffer (ms, blank = browser default) <input id="jitter" type="number" min="0" max="500" step="10"></label>
+      <button type="submit" class="secondary">Save settings</button>
+      <span id="settings-note" class="muted"></span>
+    </form>
+    <div class="controls"><button id="signout" type="button" class="danger">Sign out of Microsoft</button></div>
+  </section>
 </main>
+
+<div id="stage" class="stage" hidden>
+  <div id="playerContainer"></div>
+  <div id="stats" class="stats" hidden></div>
+  <div class="floating"><button id="toggle-stats" type="button" class="secondary">Stats</button><button id="stop" type="button" class="danger">Stop</button></div>
+  <div id="status-line" class="status-line"></div>
+</div>
 </body></html>
